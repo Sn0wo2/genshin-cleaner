@@ -20,6 +20,7 @@
     "review.title": "Select『Genshin Impact』game assets files to clean",
     "review.subtitle": "Uncheck anything you want to keep.",
     "review.refresh": "Refresh preview",
+    "review.refreshRequired": "Refresh the preview before retrying.",
     "review.back": "Back",
     "review.delete": "Delete",
     "review.stub": "Stub & lock",

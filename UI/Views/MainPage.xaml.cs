@@ -109,6 +109,7 @@ public sealed partial class MainPage : Page
 
     private async void OnActClick(object sender, RoutedEventArgs e)
     {
+        var needsRefresh = false;
         try
         {
             if (_state is not { Busy: false, Selected: not null } || !_state.HasSelection) return;
@@ -158,8 +159,9 @@ public sealed partial class MainPage : Page
             if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
 
             SetBusy(true, action + ".progress");
+            needsRefresh = true;
             var result = await _backend.Act(action, root, files, new Progress<Progress>(p => BusyMsg.Text = p.Msg));
-            SetBusy(false);
+            needsRefresh = result.Status is not 201;
 
             if (result.Partial && await new ContentDialog
                 {
@@ -172,10 +174,7 @@ public sealed partial class MainPage : Page
                     XamlRoot = XamlRoot
                 }.ShowAsync() == ContentDialogResult.Primary)
             {
-                SetBusy(true, action + ".progress");
-                var elevated = await _backend.ElevatedAct(action, root, files);
-                SetBusy(false);
-                if (elevated is not null) result = elevated;
+                result = await _backend.ElevatedAct(action, root, files) ?? result;
             }
 
             if (result.Succeeded)
@@ -184,8 +183,7 @@ public sealed partial class MainPage : Page
                 var failed = outcome?.Failed ?? [];
                 if (result.Partial)
                     await Utils.ShowInfo(XamlRoot, L.Text(action + ".partialTitle"),
-                        result.Msg + Utils.FormatFailures(failed,
-                            f => f.Path is null ? f.Reason : f.Path + ": " + f.Reason));
+                        result.Msg + FormatFailures(failed));
                 else
                     await Utils.ShowInfo(XamlRoot, L.Text(action + ".doneTitle"),
                         L.Format(action + ".doneBody", outcome?.DoneItems ?? 0, count,
@@ -206,19 +204,31 @@ public sealed partial class MainPage : Page
                     .ToList();
                 Rules.Show(_state);
                 if (_state.Rules.Count == 0) ShowEmpty("review.empty", "review.refresh");
-                UpdateSummary();
-                SetState();
+                SetBusy(false);
             }
             else
             {
+                FinishFailedAct(needsRefresh);
                 await Utils.ShowInfo(XamlRoot, L.Text(action + ".failedTitle"), result.Msg);
             }
         }
         catch (Exception ex)
         {
-            SetBusy(false);
+            FinishFailedAct(needsRefresh);
             await Utils.ShowInfo(XamlRoot, L.Text("error.title"), ex.Message);
         }
+    }
+
+    private void FinishFailedAct(bool needsRefresh)
+    {
+        if (needsRefresh)
+        {
+            _state.Rules = [];
+            Rules.Show(_state);
+            ShowEmpty("review.refreshRequired", "review.refresh");
+        }
+
+        SetBusy(false);
     }
 
     private async void OnBrowseClick(object sender, RoutedEventArgs e)
@@ -259,8 +269,7 @@ public sealed partial class MainPage : Page
             if (found.Count == 0)
             {
                 await Utils.ShowInfo(XamlRoot, L.Text("scan.failedTitle"),
-                    L.Text("scan.noneBody") + Utils.FormatFailures(ProtocolData.FailedFrom(result.Data),
-                        f => f.Path is null ? f.Reason : f.Path + ": " + f.Reason));
+                    L.Text("scan.noneBody") + FormatFailures(ProtocolData.FailedFrom(result.Data)));
                 return;
             }
 
@@ -351,16 +360,24 @@ public sealed partial class MainPage : Page
         EmptyButton.Visibility = actionKey is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
+    private static string FormatFailures(ProtocolData.Failure[] failures)
+    {
+        if (failures.Length == 0) return "";
+        var lines = failures.Take(5).Select(f => f.Path is null ? f.Reason : f.Path + ": " + f.Reason);
+        return "\n" + string.Join("\n", lines) + (failures.Length > 5 ? "\n…" : "");
+    }
+
     private void UpdateSummary()
     {
         var total = _state.Rules.Sum(r => r.Files.Count);
+        var selected = total == 0 ? 0 : _state.SelectedCount;
         SummaryText.Text = total == 0
             ? ""
             : L.Format("rules.selectionSummary",
-                _state.SelectedCount, total,
+                selected, total,
                 Utils.FormatBytes(_state.SelectedBytes),
                 Utils.FormatBytes(_state.Rules.Sum(r => r.Files.Sum(f => f.Size))));
         DeleteButton.IsEnabled = StubButton.IsEnabled = UnstubButton.IsEnabled =
-            _state is { Busy: false, HasSelection: true };
+            !_state.Busy && selected > 0;
     }
 }

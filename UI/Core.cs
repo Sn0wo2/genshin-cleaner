@@ -109,13 +109,15 @@ public static class L
         Loc.Instance.Refresh();
     }
 
-    public static string Text(string key)
+    private static string? Lookup(string key)
     {
         if (_current.TryGetValue(key, out var value)) return value;
         return _packs.TryGetValue(FallbackLocale, out var fallback) && fallback.TryGetValue(key, out var text)
             ? text
-            : key;
+            : null;
     }
+
+    public static string Text(string key) => Lookup(key) ?? key;
 
     public static string Format(string key, params object?[] args)
     {
@@ -125,9 +127,7 @@ public static class L
 
     public static string Rule(string id, string kind, params object?[] args)
     {
-        var key = $"rules.{id}.{kind}";
-        if (!_current.TryGetValue(key, out var text) &&
-            (!_packs.TryGetValue(FallbackLocale, out var fallback) || !fallback.TryGetValue(key, out text)))
+        if (Lookup($"rules.{id}.{kind}") is not { } text)
             return kind == "note" ? "" : id;
         return args.Length == 0 ? text : string.Format(_culture ??= Utils.GetCulture(CurrentLocale), text, args);
     }
@@ -162,6 +162,7 @@ public sealed record Result(int Status, string Msg, JsonElement Data)
 public sealed class Backend(string exePath)
 {
     private const int Protocol = 1;
+    private const int ErrorCancelled = 1223;
 
     public Task<Result> List(string? root = null, IProgress<Progress>? progress = null, CancellationToken ct = default)
     {
@@ -188,7 +189,8 @@ public sealed class Backend(string exePath)
         if (!string.IsNullOrEmpty(root)) args.Add(root);
 
         Result? result = null;
-        var stderrTail = new List<string>();
+        const int stderrLimit = 5;
+        var stderrTail = new Queue<string>(stderrLimit);
 
         try
         {
@@ -207,62 +209,60 @@ public sealed class Backend(string exePath)
                 }, Encoding.UTF8))
                 .WithStandardErrorPipe(PipeTarget.ToDelegate(line =>
                 {
-                    stderrTail.Add(line);
-                    if (stderrTail.Count > 64) stderrTail.RemoveAt(0);
+                    if (stderrTail.Count == stderrLimit) stderrTail.Dequeue();
+                    stderrTail.Enqueue(line);
                 }, Encoding.UTF8))
                 .WithValidation(CommandResultValidation.None)
                 .ExecuteAsync(ct);
 
             if (result is not null) return result;
 
-            var tail = string.Join("\n", stderrTail.TakeLast(5));
+            var tail = string.Join("\n", stderrTail);
             return new Result(500, "backend exited without a result (exit code " + exit.ExitCode + ")" +
                                    (tail.Length > 0 ? "\n" + tail : ""), default);
         }
         catch (Exception ex)
         {
-            // never fail silently: launch/pipe errors (e.g. AV blocking the exe) surface as a failed result
             return new Result(500, "backend launch failed: " + ex.Message, default);
         }
     }
 
-    /// <summary>
-    ///     Re-runs an action in an elevated backend (UAC prompt on the backend, not the UI). An elevated child
-    ///     cannot share our stdin/stdout pipes, so the selection goes in via a temp file and the result comes
-    ///     back via stdout redirection into one.
-    /// </summary>
     public async Task<Result?> ElevatedAct(string action, string root, IEnumerable<string> files)
     {
-        var sel = Path.Combine(Path.GetTempPath(), "genshin-cleaner-" + Guid.NewGuid().ToString("N") + ".json");
-        var res = Path.Combine(Path.GetTempPath(), "genshin-cleaner-" + Guid.NewGuid().ToString("N") + ".json");
-        await File.WriteAllTextAsync(sel, JsonSerializer.Serialize(new { keep = files }));
+        var temp = Directory.CreateTempSubdirectory("genshin-cleaner-");
         try
         {
+            var sel = Path.Combine(temp.FullName, "selection.json");
+            var res = Path.Combine(temp.FullName, "result.json");
+            await File.WriteAllTextAsync(sel, JsonSerializer.Serialize(new { keep = files }));
+
             using var process = Process.Start(new ProcessStartInfo
             {
-                FileName = "cmd.exe",
+                FileName = exePath,
                 Verb = "runas",
                 UseShellExecute = true,
                 WindowStyle = ProcessWindowStyle.Hidden,
-                Arguments =
-                    $"/c \"\"{exePath}\" --protocol {Protocol} --{action} --selection-file \"{sel}\" \"{root}\" > \"{res}\" 2>nul\""
+                ArgumentList = { "--protocol", Protocol.ToString(), "--" + action, "--selection-file", sel,
+                    "--result-file", res, "--", root }
             });
-            if (process is null) return null;
+            if (process is null) return new Result(500, "failed to start elevated backend", default);
             await process.WaitForExitAsync();
 
-            foreach (var line in File.Exists(res) ? File.ReadAllLines(res) : [])
-                if (ProtocolData.ReadResult(line) is { Status: >= 200 and < 300 } result) return result;
+            if (File.Exists(res) &&
+                ProtocolData.ReadResult(await File.ReadAllTextAsync(res)) is { Status: >= 200 and < 300 } result)
+                return result;
 
-            return null;
+            return new Result(500,
+                $"elevated backend exited without a valid result (exit code {process.ExitCode}); refresh before retrying",
+                default);
         }
-        catch (Win32Exception)
+        catch (Win32Exception ex) when (ex.NativeErrorCode == ErrorCancelled)
         {
-            return null; // user dismissed the UAC prompt
+            return null;
         }
         finally
         {
-            try { File.Delete(sel); } catch { /* best effort */ }
-            try { File.Delete(res); } catch { /* best effort */ }
+            try { temp.Delete(recursive: true); } catch { }
         }
     }
 }
@@ -302,7 +302,7 @@ public static class ProtocolData
 
     public static List<InstallInfo> InstallsFrom(JsonElement data)
     {
-        return Utils.Deserialize<List<InstallDto>>(data, Json, "genshins")?
+        return Deserialize<List<InstallDto>>(data, "genshins")?
             .Where(g => g.Root is not null)
             .Select(g => new InstallInfo(g.Root!))
             .ToList() ?? [];
@@ -310,12 +310,12 @@ public static class ProtocolData
 
     public static Failure[] FailedFrom(JsonElement data)
     {
-        return Utils.Deserialize<Failure[]>(data, Json, "failed") ?? [];
+        return Deserialize<Failure[]>(data, "failed") ?? [];
     }
 
     public static List<RuleGroup> RuleGroups(JsonElement data)
     {
-        return Utils.Deserialize<List<RuleDto>>(data, Json, "rules")?
+        return Deserialize<List<RuleDto>>(data, "rules")?
             .Select(r => new RuleGroup
             {
                 Id = r.Id ?? "",
@@ -331,12 +331,24 @@ public static class ProtocolData
 
     public static DeleteOutcome? DeleteFrom(JsonElement data)
     {
-        return Utils.Deserialize<DeleteOutcome>(data, Json);
+        return Deserialize<DeleteOutcome>(data);
     }
 
-    public static string FormatBytes(long bytes)
+    private static T? Deserialize<T>(JsonElement data, string? property = null) where T : class
     {
-        return Utils.FormatBytes(bytes);
+        if (property is not null &&
+            (data.ValueKind != JsonValueKind.Object || !data.TryGetProperty(property, out data)))
+            return null;
+        if (data.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null) return null;
+
+        try
+        {
+            return data.Deserialize<T>(Json);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     private sealed record InstallDto(string? Root);

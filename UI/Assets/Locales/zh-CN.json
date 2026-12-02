@@ -20,6 +20,7 @@
     "review.title": "选择要清理的『原神』资源文件",
     "review.subtitle": "取消勾选你想保留的内容。",
     "review.refresh": "刷新预览",
+    "review.refreshRequired": "重试前请刷新预览。",
     "review.back": "返回",
     "review.delete": "删除",
     "review.stub": "锁定",
