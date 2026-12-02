@@ -74,7 +74,9 @@ jobs:
           echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
 
       - name: Install WiX UI extension
-        run: wix extension add WixToolset.UI.wixext/7.0.1
+        run: |
+          wix eula accept wix7
+          wix extension add WixToolset.UI.wixext/7.0.1
 
       - uses: goreleaser/goreleaser-action@v7
         with:
@@ -127,7 +129,9 @@ jobs:
           echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
 
       - name: Install WiX UI extension
-        run: wix extension add WixToolset.UI.wixext/7.0.1
+        run: |
+          wix eula accept wix7
+          wix extension add WixToolset.UI.wixext/7.0.1
 
       - uses: goreleaser/goreleaser-action@v7
         with:
