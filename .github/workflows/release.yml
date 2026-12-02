@@ -64,17 +64,17 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 8.0.x
 
       - name: Install WiX
         run: |
-          dotnet tool install --global wix --version 7.0.0
+          dotnet tool install --global wix --version 7.0.1
           echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
 
       - name: Install WiX UI extension
-        run: wix extension add WixToolset.UI.wixext/7.0.0
+        run: wix extension add WixToolset.UI.wixext/7.0.1
 
       - uses: goreleaser/goreleaser-action@v7
         with:
@@ -117,17 +117,17 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 8.0.x
 
       - name: Install WiX
         run: |
-          dotnet tool install --global wix --version 7.0.0
+          dotnet tool install --global wix --version 7.0.1
           echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
 
       - name: Install WiX UI extension
-        run: wix extension add WixToolset.UI.wixext/7.0.0
+        run: wix extension add WixToolset.UI.wixext/7.0.1
 
       - uses: goreleaser/goreleaser-action@v7
         with:

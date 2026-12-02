@@ -78,7 +78,7 @@ function main() {
   try {
     run("wix", [
       "build", "-nologo", "-arch", arch.toLowerCase(), "-culture", "zh-CN",
-      "-ext", "WixToolset.UI.wixext/7.0.0",
+      "-ext", "WixToolset.UI.wixext/7.0.1",
       "-d", `PUBLISH=${PUBLISH}`, "-o", MSI, tempInstaller,
     ], { cwd: ROOT })
   } finally {
