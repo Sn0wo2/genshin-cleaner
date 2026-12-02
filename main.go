@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -14,10 +15,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/3JoB/unsafeConvert"
 	"github.com/Sn0wo2/genshin-cleaner/genshin"
 	"github.com/Sn0wo2/genshin-cleaner/stdjson"
-	"github.com/shirou/gopsutil/v3/process"
+	"github.com/shirou/gopsutil/v4/process"
 	"github.com/spf13/pflag"
 	"golang.org/x/sys/windows/registry"
 )
@@ -33,6 +33,7 @@ func main() {
 		debug         bool
 		stdin         bool
 		selectionFile string
+		resultFile    string
 		protocol      int
 	}
 	pflag.BoolVar(&opts.list, "list", false, "list detected installs and exit")
@@ -43,22 +44,45 @@ func main() {
 	pflag.BoolVar(&opts.editor, "editor", false, "also clean BeyondAssistEditor (UGC editor)")
 	pflag.BoolVar(&opts.stdin, "stdin", false, `read selection JSON {"keep":[],"drop":[]} from stdin`)
 	pflag.StringVar(&opts.selectionFile, "selection-file", "", `read selection JSON {"keep":[],"drop":[]} from file (used to hand state to an elevated relaunch)`)
+	pflag.StringVar(&opts.resultFile, "result-file", "", "write the JSON result to a new file instead of stdout")
 	pflag.BoolVar(&opts.debug, "debug", false, "pretty-print output and emit debug logs")
 	pflag.IntVar(&opts.protocol, "protocol", stdjson.Protocol, "caller's max protocol version")
 	pflag.Parse()
-	stdjson.Init(opts.debug)
+
+	input := os.Stdin
+
+	var inputErr error
+
+	if opts.selectionFile != "" {
+		input, inputErr = os.Open(opts.selectionFile)
+	}
+
+	output := os.Stdout
+
+	if opts.resultFile != "" {
+		file, err := os.OpenFile(opts.resultFile, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			stdjson.Init(opts.debug)
+			emitResult(stdjson.StatusResultFailed, "open result file: "+err.Error(), stdjson.NoData())
+			os.Exit(1)
+		}
+
+		output = file
+	}
+
+	stdjson.InitTo(opts.debug, output)
 
 	dir := ""
 
 	if args := pflag.Args(); len(args) > 1 {
-		stdjson.Result(stdjson.StatusResultFailed, "too many arguments, pass one game dir", stdjson.NoData())
+		emitResult(stdjson.StatusResultFailed, "too many arguments, pass one game dir", stdjson.NoData())
 		os.Exit(1)
 	} else if len(args) == 1 {
 		dir = args[0]
 	}
 
 	if opts.protocol < 1 {
-		stdjson.Result(stdjson.StatusResultFailed, "unsupported protocol version", stdjson.NoData())
+		emitResult(stdjson.StatusResultFailed, "unsupported protocol version", stdjson.NoData())
 		os.Exit(1)
 	}
 
@@ -71,36 +95,30 @@ func main() {
 	}
 
 	if actions > 1 {
-		stdjson.Result(stdjson.StatusResultFailed, "--list, --delete, --stub and --unstub are mutually exclusive", stdjson.NoData())
+		emitResult(stdjson.StatusResultFailed, "--list, --delete, --stub and --unstub are mutually exclusive", stdjson.NoData())
 		os.Exit(1)
 	}
 
 	sel := genshin.Selection{}
 
-	switch {
-	case opts.selectionFile != "":
-		data, err := os.ReadFile(opts.selectionFile)
-		if err != nil {
-			stdjson.Result(stdjson.StatusResultFailed, "read selection: "+err.Error(), stdjson.NoData())
-			os.Exit(1)
-		}
+	if opts.selectionFile != "" || opts.stdin {
+		var data []byte
 
-		if len(strings.TrimSpace(unsafeConvert.StringSlice(data))) > 0 {
-			if err := json.Unmarshal(data, &sel); err != nil {
-				stdjson.Result(stdjson.StatusResultFailed, "read selection: "+err.Error(), stdjson.NoData())
-				os.Exit(1)
+		if inputErr == nil {
+			data, inputErr = io.ReadAll(input)
+			if opts.selectionFile != "" {
+				_ = input.Close()
 			}
 		}
-	case opts.stdin:
-		data, err := io.ReadAll(os.Stdin)
-		if err != nil {
-			stdjson.Result(stdjson.StatusResultFailed, "read selection: "+err.Error(), stdjson.NoData())
+
+		if inputErr != nil {
+			emitResult(stdjson.StatusResultFailed, "read selection: "+inputErr.Error(), stdjson.NoData())
 			os.Exit(1)
 		}
 
-		if len(strings.TrimSpace(string(data))) > 0 {
+		if len(bytes.TrimSpace(data)) > 0 {
 			if err := json.Unmarshal(data, &sel); err != nil {
-				stdjson.Result(stdjson.StatusResultFailed, "read selection: "+err.Error(), stdjson.NoData())
+				emitResult(stdjson.StatusResultFailed, "read selection: "+err.Error(), stdjson.NoData())
 				os.Exit(1)
 			}
 		}
@@ -119,7 +137,7 @@ func main() {
 		games, err = genshin.DiscoverGenshins(dir)
 		if err != nil {
 			if len(games) == 0 {
-				stdjson.Result(stdjson.StatusResultFailed, err.Error(), stdjson.NoData())
+				emitResult(stdjson.StatusResultFailed, err.Error(), stdjson.NoData())
 				os.Exit(1)
 			}
 
@@ -179,8 +197,8 @@ func main() {
 					continue
 				}
 
-				for _, match := range logPathRe.FindAllString(unsafeConvert.StringSlice(data), -1) {
-					root := filepath.Dir(strings.TrimRight(match, `\/`))
+				for _, match := range logPathRe.FindAll(data, -1) {
+					root := filepath.Dir(strings.TrimRight(string(match), `\/`))
 					if _, ok := logSeen[root]; ok {
 						continue
 					}
@@ -235,7 +253,7 @@ func main() {
 			status = stdjson.StatusResultPartial
 		}
 
-		stdjson.Result(status, "listed detected genshin installs", stdjson.NewListData(games, failed))
+		emitResult(status, "listed detected genshin installs", stdjson.NewListData(games, failed))
 
 		if failed != nil {
 			os.Exit(2)
@@ -245,19 +263,19 @@ func main() {
 	}
 
 	if len(games) == 0 {
-		stdjson.Result(stdjson.StatusResultFailed, "genshin not found, pass the game dir (or its parent)", stdjson.NoData())
+		emitResult(stdjson.StatusResultFailed, "genshin not found, pass the game dir (or its parent)", stdjson.NoData())
 		os.Exit(1)
 	}
 
 	if len(games) > 1 {
-		stdjson.Result(stdjson.StatusResultFailed, "multiple genshin installs found, pass one game dir",
+		emitResult(stdjson.StatusResultFailed, "multiple genshin installs found, pass one game dir",
 			stdjson.NewListData(games, failed))
 		os.Exit(1)
 	}
 
 	rules, err := genshin.CollectRules(games[0], opts.editor)
 	if err != nil && (opts.delete || rules == nil) {
-		stdjson.Result(stdjson.StatusResultFailed, "failed to scan cleanup targets: "+err.Error(), stdjson.NoData())
+		emitResult(stdjson.StatusResultFailed, "failed to scan cleanup targets: "+err.Error(), stdjson.NoData())
 		os.Exit(1)
 	}
 
@@ -270,10 +288,13 @@ func main() {
 
 	total := int64(0)
 	rulesOut := make([]stdjson.Rule, 0, len(rules))
+	ruleSizes := make(map[string]int64, len(rules))
 	count := 0
 
 	for _, r := range rules {
 		targets := make([]stdjson.Target, 0, len(r.Targets))
+		ruleSize := int64(0)
+
 		for p, t := range r.Targets {
 			target := stdjson.Target{Path: p}
 
@@ -285,7 +306,7 @@ func main() {
 					continue
 				}
 
-				total += size
+				ruleSize += size
 			} else {
 				if opts.stubs {
 					continue
@@ -297,6 +318,8 @@ func main() {
 			targets = append(targets, target)
 		}
 
+		total += ruleSize
+		ruleSizes[r.Id] = ruleSize
 		count += len(targets)
 		slices.SortFunc(targets, func(a, b stdjson.Target) int {
 			sa, sb := int64(0), int64(0)
@@ -318,18 +341,8 @@ func main() {
 	}
 
 	slices.SortFunc(rulesOut, func(a, b stdjson.Rule) int {
-		sizes := [2]int64{}
-
-		for i, r := range []stdjson.Rule{a, b} {
-			for _, t := range r.Targets {
-				if t.SizeBytes != nil {
-					sizes[i] += *t.SizeBytes
-				}
-			}
-		}
-
-		if sizes[0] != sizes[1] {
-			return cmp.Compare(sizes[1], sizes[0])
+		if order := cmp.Compare(ruleSizes[b.Id], ruleSizes[a.Id]); order != 0 {
+			return order
 		}
 
 		return strings.Compare(a.Id, b.Id)
@@ -346,7 +359,7 @@ func main() {
 			stage, msg = stdjson.StageStubScan, "stub scan: locked stub files"
 		}
 
-		stdjson.Result(status, msg,
+		emitResult(status, msg,
 			stdjson.NewDryRunData(games[0], stage, count, total, rulesOut, failed))
 
 		if failed != nil {
@@ -358,7 +371,7 @@ func main() {
 
 	processes, err := process.Processes()
 	if err != nil {
-		stdjson.Result(stdjson.StatusResultFailed, "failed to check running processes: "+err.Error(), stdjson.NoData())
+		emitResult(stdjson.StatusResultFailed, "failed to check running processes: "+err.Error(), stdjson.NoData())
 		os.Exit(1)
 	}
 
@@ -367,7 +380,7 @@ func main() {
 
 		name = strings.ReplaceAll(strings.ToLower(name), " ", "")
 		if strings.Contains(name, "yuanshen") || strings.Contains(name, "genshinimpact") {
-			stdjson.Result(stdjson.StatusResultFailed, "genshin is running, close it before cleaning", stdjson.NoData())
+			emitResult(stdjson.StatusResultFailed, "genshin is running, close it before cleaning", stdjson.NoData())
 			os.Exit(1)
 		}
 	}
@@ -415,10 +428,17 @@ func main() {
 		stage, msg = stdjson.StageUnstub, "unlocking finished"
 	}
 
-	stdjson.Result(status, msg,
+	emitResult(status, msg,
 		stdjson.NewDeleteData(games[0], stage, count, total, done, freed, failed))
 
 	if failed != nil {
 		os.Exit(2)
+	}
+}
+
+func emitResult(status stdjson.Status, msg string, data any) {
+	if err := stdjson.WriteResult(status, msg, data); err != nil {
+		stdjson.Log(stdjson.StatusLogError, "write result: "+err.Error(), stdjson.NoData())
+		os.Exit(1)
 	}
 }

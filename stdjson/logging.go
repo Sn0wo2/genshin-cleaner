@@ -3,11 +3,13 @@ package stdjson
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
+	"slices"
+	"time"
 
-	"github.com/Sn0wo2/caelum"
 	"github.com/Sn0wo2/genshin-cleaner/genshin"
 )
 
@@ -67,13 +69,24 @@ func (e ErrorList) MarshalJSON() ([]byte, error) {
 		return []byte("null"), nil
 	}
 
-	errs := []error{e.Err}
-	if joined, ok := e.Err.(interface{ Unwrap() []error }); ok {
-		errs = joined.Unwrap()
-	}
+	out := []Failure{}
 
-	out := make([]Failure, 0, len(errs))
-	for _, err := range errs {
+	for stack := []error{e.Err}; len(stack) > 0; {
+		err := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+
+		if err == nil {
+			continue
+		}
+
+		if joined, ok := err.(interface{ Unwrap() []error }); ok {
+			for _, inner := range slices.Backward(joined.Unwrap()) {
+				stack = append(stack, inner)
+			}
+
+			continue
+		}
+
 		f := Failure{Reason: err.Error()}
 		switch pe := err.(type) {
 		case *PathError:
@@ -152,18 +165,19 @@ func NewDeleteData(g genshin.Genshin, stage string, totalItems int, totalBytes i
 }
 
 var (
-	caelumOut *caelum.Logger
-	caelumErr *caelum.Logger
-	debug     bool
+	resultHandler slog.Handler
+	logHandler    slog.Handler
+	debug         bool
 )
 
 func Init(debugging bool) {
+	InitTo(debugging, os.Stdout)
+}
+
+func InitTo(debugging bool, output io.Writer) {
 	debug = debugging
 	opts := slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
-		switch a.Key {
-		case slog.TimeKey:
-			return slog.Attr{}
-		case slog.LevelKey:
+		if a.Key == slog.LevelKey {
 			if lv, ok := a.Value.Any().(slog.Level); ok {
 				return slog.Int("status", int(lv))
 			}
@@ -171,37 +185,48 @@ func Init(debugging bool) {
 
 		return a
 	}}
-	caelumOut = caelum.New(caelum.Config{
-		Level: slog.LevelInfo,
-		Targets: []caelum.Target{{
-			Writer:         &Writer{dst: os.Stdout, pretty: debug},
-			Format:         caelum.JSON,
-			HandlerOptions: opts,
-		}},
-	})
 
-	caelumErr = caelum.New(caelum.Config{
-		Level: slog.LevelInfo,
-		Targets: []caelum.Target{{
-			Writer:         &Writer{dst: os.Stderr, pretty: debug},
-			Format:         caelum.JSON,
-			HandlerOptions: opts,
-		}},
-	})
+	var logOutput io.Writer = os.Stderr
+
+	if debugging {
+		output = &Writer{dst: output}
+		logOutput = &Writer{dst: logOutput}
+	}
+
+	resultHandler = slog.NewJSONHandler(output, &opts)
+	logHandler = slog.NewJSONHandler(logOutput, &opts)
 }
 
 func NoData() Data { return Data{V: Protocol, Version: buildVersion} }
 
 func StageData(stage string) Data { return Data{V: Protocol, Version: buildVersion, Stage: stage} }
 
+func emit(h slog.Handler, s Status, msg string, data any) error {
+	ctx := context.Background()
+	level := slog.Level(s)
+
+	if !h.Enabled(ctx, level) {
+		return nil
+	}
+
+	record := slog.NewRecord(time.Time{}, level, msg, 0)
+	record.AddAttrs(slog.Any("data", data))
+
+	return h.Handle(ctx, record)
+}
+
 func Log[T any](s Status, msg string, data T) {
 	if s == StatusLogDebug && !debug {
 		return
 	}
 
-	caelumErr.Log(context.Background(), slog.Level(s), msg, slog.Any("data", data))
+	_ = emit(logHandler, s, msg, data)
+}
+
+func WriteResult(status Status, msg string, data any) error {
+	return emit(resultHandler, status, msg, data)
 }
 
 func Result[T any](s Status, msg string, data T) {
-	caelumOut.Log(context.Background(), slog.Level(s), msg, slog.Any("data", data))
+	_ = WriteResult(s, msg, data)
 }
