@@ -17,11 +17,13 @@ builds:
       - -trimpath
     ldflags:
       - -s -w -X github.com/Sn0wo2/genshin-cleaner/stdjson.buildVersion={{.Version}}
+    hooks:
+      post:
+        - node UI/pack.js x64 --version "{{ .Version }}" --output "dist/Installer/genshin-cleaner-{{ .Version }}-x64.msi"
 
 before:
   hooks:
     - go tool rsrc -arch amd64 -manifest backend.manifest -o rsrc_windows_amd64.syso
-    - node UI/pack.js x64 --version "{{ .Version }}" --output "dist/Installer/genshin-cleaner-{{ .Version }}-x64.msi"
 
 archives:
   - formats:
