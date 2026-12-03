@@ -3,10 +3,10 @@ BINARY_NAME ?= genshin-cleaner-backend.exe
 .PHONY: lint lint-fix test build clean security ci release dry-release
 
 lint:
-	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run
+	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest run
 
 lint-fix:
-	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run --fix
+	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest run --fix
 
 test:
 	go test $(if $(filter 1,$(shell go env CGO_ENABLED)),-race) ./...

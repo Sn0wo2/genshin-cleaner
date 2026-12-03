@@ -18,7 +18,7 @@ concurrency:
 jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     permissions:
       contents: read
       security-events: write
@@ -29,13 +29,10 @@ jobs:
         include:
           - language: actions
             build-mode: none
-            os: ubuntu-latest
           - language: go
             build-mode: autobuild
-            os: windows-latest
           - language: csharp
             build-mode: none
-            os: windows-latest
 
     steps:
       - uses: actions/checkout@v7
