@@ -15,7 +15,7 @@ build: export GOOS = windows
 build: export GOARCH = amd64
 build: export CGO_ENABLED = 0
 build:
-	go tool rsrc -arch amd64 -manifest backend.manifest -o rsrc_windows_amd64.syso
+	go tool rsrc -arch $(GOARCH) -manifest backend.manifest -o rsrc_windows_$(GOARCH).syso
 	go build -mod=readonly -trimpath -ldflags "-s -w" -o "$(BINARY_NAME)" .
 
 clean:

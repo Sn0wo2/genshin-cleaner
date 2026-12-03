@@ -2,7 +2,6 @@ version: 2
 
 builds:
   - id: backend
-    main: .
     binary: genshin-cleaner-backend
     env:
       - CGO_ENABLED=0
@@ -10,8 +9,7 @@ builds:
       - windows
     goarch:
       - amd64
-    goamd64:
-      - v1
+      - "386"
     flags:
       - -mod=readonly
       - -trimpath
@@ -19,15 +17,16 @@ builds:
       - -s -w -X github.com/Sn0wo2/genshin-cleaner/stdjson.buildVersion={{.Version}}
     hooks:
       post:
-        - node UI/pack.js x64 --version "{{ .Version }}" --output "dist/Installer/genshin-cleaner-{{ .Version }}-x64.msi"
+        - '{{ if eq .Arch "amd64" }}node UI/pack.js x64 --version "{{ .Version }}" --output "dist/Installer/genshin-cleaner-{{ .Version }}-x64.msi"{{ end }}'
+        - '{{ if eq .Arch "amd64" }}node UI/pack.js x86 --version "{{ .Version }}" --output "dist/Installer/genshin-cleaner-{{ .Version }}-x86.msi"{{ end }}'
 
 before:
   hooks:
     - go tool rsrc -arch amd64 -manifest backend.manifest -o rsrc_windows_amd64.syso
+    - go tool rsrc -arch 386 -manifest backend.manifest -o rsrc_windows_386.syso
 
 archives:
-  - formats:
-      - zip
+  - formats: [zip]
 
 snapshot:
   version_template: "{{ .Version }}-next"

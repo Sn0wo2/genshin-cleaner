@@ -20,17 +20,22 @@
         <Property Id="USERINSTALLFOLDER" Secure="yes">
             <RegistrySearch Id="PreviousUserFolder" Root="HKCU"
                             Key="Software\Me0wo\genshin-cleaner" Name="InstallDir"
-                            Type="raw" Bitness="always64" />
+                            Type="raw" />
         </Property>
         <Property Id="MACHINEINSTALLFOLDER" Secure="yes">
             <RegistrySearch Id="PreviousMachineFolder" Root="HKLM"
                             Key="Software\Me0wo\genshin-cleaner" Name="InstallDir"
-                            Type="raw" Bitness="always64" />
+                            Type="raw" />
+        </Property>
+        <Property Id="MACHINEINSTALLFOLDER32" Secure="yes">
+            <RegistrySearch Id="PreviousMachineFolder32" Root="HKLM"
+                            Key="Software\Me0wo\genshin-cleaner" Name="InstallDir"
+                            Type="raw" Bitness="always32" />
         </Property>
         <Property Id="MACHINEPROGRAMFILES" Secure="yes">
             <RegistrySearch Id="MachineProgramFiles" Root="HKLM"
                             Key="Software\Microsoft\Windows\CurrentVersion" Name="ProgramFilesDir"
-                            Type="raw" Bitness="always64" />
+                            Type="raw" />
         </Property>
         <Property Id="INSTALLEDAPPLICATION" Secure="yes">
             <ComponentSearch Id="InstalledApplication" Guid="7b8c8599-4edd-53d8-839b-4664f30c0cb6" Type="file" />
@@ -38,7 +43,10 @@
         <SetProperty Id="INSTALLSCOPE" Value="machine" Before="AppSearch" Sequence="both"
                      Condition="ALLUSERS = 1 OR (ALLUSERS = 2 AND NOT MSIINSTALLPERUSER)" />
         <SetProperty Id="CURRENTINSTALLSCOPE" Value="[INSTALLSCOPE]" After="SetINSTALLSCOPE" Sequence="both" />
-        <SetProperty Id="MACHINEINSTALLFOLDER" Value="[INSTALLEDAPPLICATION]" After="AppSearch" Sequence="both"
+        <SetProperty Id="MACHINEINSTALLFOLDER" Action="SetMACHINEINSTALLFOLDER32" Value="[MACHINEINSTALLFOLDER32]"
+                     After="AppSearch" Sequence="both"
+                     Condition="NOT MACHINEINSTALLFOLDER AND MACHINEINSTALLFOLDER32" />
+        <SetProperty Id="MACHINEINSTALLFOLDER" Value="[INSTALLEDAPPLICATION]" After="SetMACHINEINSTALLFOLDER32" Sequence="both"
                      Condition="NOT MACHINEINSTALLFOLDER AND INSTALLEDAPPLICATION AND NOT USERINSTALLFOLDER" />
         <SetProperty Id="INSTALLFOLDER" Action="SetPreviousUserFolder" Value="[USERINSTALLFOLDER]"
                      Before="SetPreviousMachineFolder" Sequence="both"
@@ -139,7 +147,7 @@
                      Condition="INSTALLFOLDER AND NOT (INSTALLFOLDER ~&gt;&gt; &quot;\&quot;) AND NOT (INSTALLFOLDER ~&gt;&gt; &quot;\genshin-cleaner&quot;)" />
         </UI>
 
-        <StandardDirectory Id="ProgramFiles64Folder">
+        <StandardDirectory Id="ProgramFiles6432Folder">
             <Directory Id="INSTALLFOLDER" Name="genshin-cleaner">
                 <Component Id="InstallLocation">
                     <RegistryValue Root="HKMU" Key="Software\Me0wo\genshin-cleaner"

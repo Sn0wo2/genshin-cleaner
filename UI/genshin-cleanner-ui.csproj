@@ -9,7 +9,10 @@
         <ApplicationManifest>app.manifest</ApplicationManifest>
         <Platforms>x86;x64;ARM64</Platforms>
         <Platform Condition="'$(Platform)' == '' Or '$(Platform)' == 'AnyCPU'">x64</Platform>
-        <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-$([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToLowerInvariant())</RuntimeIdentifier>
+        <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-$(Platform.ToLowerInvariant())</RuntimeIdentifier>
+        <GoArch Condition="'$(Platform)' == 'x86'">386</GoArch>
+        <GoArch Condition="'$(Platform)' == 'x64'">amd64</GoArch>
+        <GoArch Condition="'$(Platform)' == 'ARM64'">arm64</GoArch>
         <PublishProfile Condition="Exists('Properties\PublishProfiles\win-$(Platform).pubxml')">win-$(Platform).pubxml</PublishProfile>
         <UseWinUI>true</UseWinUI>
         <WindowsPackageType>None</WindowsPackageType>
@@ -44,12 +47,12 @@
         <PublishTrimmed>False</PublishTrimmed>
     </PropertyGroup>
 
-    <Target Name="GenerateBackendManifest" BeforeTargets="BuildGoBackend" Condition="'$(DesignTimeBuild)' != 'true' AND '$(DotNetBuildPass)' == ''" Inputs="..\backend.manifest" Outputs="..\rsrc_windows_amd64.syso">
-        <Exec Command="go tool rsrc -arch amd64 -manifest backend.manifest -o rsrc_windows_amd64.syso" WorkingDirectory=".."/>
+    <Target Name="GenerateBackendManifest" BeforeTargets="BuildGoBackend" Condition="'$(DesignTimeBuild)' != 'true' AND '$(DotNetBuildPass)' == ''" Inputs="..\backend.manifest" Outputs="..\rsrc_windows_$(GoArch).syso">
+        <Exec Command="go tool rsrc -arch $(GoArch) -manifest backend.manifest -o rsrc_windows_$(GoArch).syso" WorkingDirectory=".."/>
     </Target>
 
     <Target Name="BuildGoBackend" BeforeTargets="BeforeBuild" Condition="'$(DesignTimeBuild)' != 'true' AND '$(DotNetBuildPass)' == ''">
-        <Exec Command="go build -mod=readonly -trimpath -ldflags &quot;-s -w -X github.com/Sn0wo2/genshin-cleaner/stdjson.buildVersion=$(BackendVersion)&quot; -o &quot;$(OutDir)genshin-cleaner-backend.exe&quot; .."/>
+        <Exec Command="go build -mod=readonly -trimpath -ldflags &quot;-s -w -X github.com/Sn0wo2/genshin-cleaner/stdjson.buildVersion=$(BackendVersion)&quot; -o &quot;$(OutDir)genshin-cleaner-backend.exe&quot; .." EnvironmentVariables="GOOS=windows;GOARCH=$(GoArch);CGO_ENABLED=0"/>
     </Target>
 
     <Target Name="IncludeBackendInPublish" AfterTargets="ComputeFilesToPublish">

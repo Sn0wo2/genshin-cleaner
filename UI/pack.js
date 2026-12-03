@@ -4,6 +4,8 @@ const { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync }
 const path = require("node:path")
 const { parseArgs } = require("node:util")
 
+const ARCHES = ["x86", "x64", "ARM64"]
+
 function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
@@ -13,8 +15,8 @@ function main() {
     },
   })
   const arch = positionals[0] ?? "x64"
-  if (arch !== "x64" && arch !== "ARM64") {
-    console.error(`invalid arch: ${arch} (choose from 'x64', 'ARM64')`)
+  if (!ARCHES.includes(arch)) {
+    console.error(`invalid arch: ${arch} (choose from ${ARCHES.map((name) => `'${name}'`).join(", ")})`)
     process.exit(2)
   }
 
