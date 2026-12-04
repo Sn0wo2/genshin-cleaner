@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <circle cx="128" cy="128" r="128" fill="#000"/>
+  <g fill="none" stroke="#FFF">
+    <circle cx="128" cy="128" r="104" stroke-width="6"/>
+    <ellipse cx="128" cy="128" rx="92" ry="28" transform="rotate(-24 128 128)" stroke-width="5"/>
+  </g>
+  <path d="M249 128L232 138L215 128L232 118ZM128 249L118 232L128 215L138 232ZM7 128L24 118L41 128L24 138ZM128 7L138 24L128 41L118 24Z" fill="#FFF" stroke="#000" stroke-width="5" paint-order="stroke"/>
+  <path d="M128 62C134.6 116.12 139.88 121.4 194 128C139.88 134.6 134.6 139.88 128 194C121.4 139.88 116.12 134.6 62 128C116.12 121.4 121.4 116.12 128 62ZM187.22 66.76C188.82 79.88 190.1 81.16 203.22 82.76C190.1 84.36 188.82 85.64 187.22 98.76C185.62 85.64 184.34 84.36 171.22 82.76C184.34 81.16 185.62 79.88 187.22 66.76Z" fill="#FFF" stroke="#000" stroke-width="10" paint-order="stroke"/>
+</svg>
