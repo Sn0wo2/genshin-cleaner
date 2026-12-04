@@ -41,6 +41,13 @@ public sealed partial class MainPage : Page
         UpdateSummary();
     }
 
+    private void OnSelectAllClick(object sender, RoutedEventArgs e)
+    {
+        var selected = SelectAll.IsChecked == true;
+        foreach (var g in _state.Rules) g.Selected = selected;
+        UpdateSummary();
+    }
+
     private async void OnScanClick(object sender, RoutedEventArgs e)
     {
         try
@@ -371,6 +378,7 @@ public sealed partial class MainPage : Page
     {
         var total = _state.Rules.Sum(r => r.Files.Count);
         var selected = total == 0 ? 0 : _state.SelectedCount;
+        SelectAll.IsChecked = selected == 0 ? false : selected == total ? true : null;
         SummaryText.Text = total == 0
             ? ""
             : L.Format("rules.selectionSummary",

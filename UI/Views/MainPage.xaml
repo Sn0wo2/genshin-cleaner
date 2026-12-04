@@ -166,6 +166,7 @@
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel Spacing="2">
                     <TextBlock Text="{Binding [review.title]}" Style="{ThemeResource SubtitleTextBlockStyle}" />
@@ -173,8 +174,14 @@
                                Style="{ThemeResource BodyTextBlockStyle}"
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </StackPanel>
+                <CheckBox x:Name="SelectAll"
+                          Grid.Column="1"
+                          MinWidth="0"
+                          VerticalAlignment="Top"
+                          Content="{Binding [review.selectAll]}"
+                          Click="OnSelectAllClick" />
                 <Button x:Name="RefreshButton"
-                        Grid.Column="1"
+                        Grid.Column="2"
                         VerticalAlignment="Top"
                         Content="{Binding [review.refresh]}"
                         Click="OnRefreshClick" />

@@ -15,10 +15,15 @@
                     <Expander.Header>
                         <Grid ColumnSpacing="8">
                             <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <StackPanel Spacing="2">
+                            <CheckBox MinWidth="0"
+                                      VerticalAlignment="Center"
+                                      IsChecked="{Binding Selected, Mode=TwoWay}"
+                                      Click="OnSelectClick" />
+                            <StackPanel Grid.Column="1" Spacing="2">
                                 <TextBlock Text="{Binding Title}"
                                            Style="{ThemeResource BodyStrongTextBlockStyle}"
                                            TextWrapping="Wrap" />
@@ -27,7 +32,7 @@
                                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                                            Visibility="{Binding NoteVisibility}" />
                             </StackPanel>
-                            <TextBlock Grid.Column="1"
+                            <TextBlock Grid.Column="2"
                                        Text="{Binding Summary}"
                                        Style="{ThemeResource CaptionTextBlockStyle}"
                                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
@@ -52,7 +57,7 @@
                                     </ToolTipService.ToolTip>
                                     <CheckBox MinWidth="0"
                                               IsChecked="{Binding Selected, Mode=TwoWay}"
-                                              Click="OnFileClick">
+                                              Click="OnSelectClick">
                                         <TextBlock Text="{Binding Path}"
                                                    TextTrimming="CharacterEllipsis"
                                                    VerticalAlignment="Center" />

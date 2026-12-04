@@ -366,9 +366,39 @@ public sealed record InstallInfo(string Root);
 
 public sealed class RuleGroup : INotifyPropertyChanged
 {
+    private readonly List<FileItem> _files = [];
+    private bool _updating;
+
     public required string Id { get; init; }
     public string[] Params { get; init; } = [];
-    public required List<FileItem> Files { get; init; }
+
+    public required List<FileItem> Files
+    {
+        get => _files;
+        init
+        {
+            _files = value;
+            foreach (var f in value)
+                f.PropertyChanged += (_, e) =>
+                {
+                    if (!_updating && e.PropertyName == nameof(FileItem.Selected))
+                        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Selected)));
+                };
+        }
+    }
+
+    public bool? Selected
+    {
+        get => Files.All(f => f.Selected) ? true : Files.Any(f => f.Selected) ? null : false;
+        set
+        {
+            if (value is not { } selected) return;
+            _updating = true;
+            foreach (var f in Files) f.Selected = selected;
+            _updating = false;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Selected)));
+        }
+    }
 
     public string Title => L.Rule(Id, "title");
     public string Note => L.Rule(Id, "note", Params);
@@ -387,7 +417,7 @@ public sealed class RuleGroup : INotifyPropertyChanged
 
 public sealed class FileItem : INotifyPropertyChanged
 {
-    private bool _selected = true;
+    private bool _selected;
     public required string Path { get; init; }
     public long Size { get; init; }
 

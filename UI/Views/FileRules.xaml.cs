@@ -26,7 +26,7 @@ public sealed partial class FileRules : UserControl
         List.ItemsSource = state.Rules;
     }
 
-    private void OnFileClick(object sender, RoutedEventArgs e)
+    private void OnSelectClick(object sender, RoutedEventArgs e)
     {
         SelectionChanged?.Invoke(this, EventArgs.Empty);
     }
