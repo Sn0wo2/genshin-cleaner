@@ -12,7 +12,7 @@
     "scan.backendMissingTitle": "缺少后端程序",
     "scan.backendMissingBody": "请将 genshin-cleaner-backend.exe 放在应用程序同目录下。",
     "scan.failedTitle": "扫描失败",
-    "scan.noneBody": "未在这台电脑上检测到受支持的『原神』安装目录。",
+    "scan.noneBody": "未检测到『原神』安装目录。请选择包含 YuanShen_Data 或 GenshinImpact_Data 的游戏目录。",
     "install.placeholder": "请选择…",
     "install.pick": "选择要管理的『原神』安装目录。",
     "install.rescan": "重新扫描",

@@ -1,7 +1,6 @@
 package genshin
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -18,9 +17,23 @@ func DiscoverGenshins(root string) ([]Genshin, error) {
 		errs  error
 	)
 
+	root = filepath.Clean(root)
+
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			errs = errors.Join(errs, err)
+
+			return nil
+		}
+
+		if strings.EqualFold(d.Name(), "YuanShen_Data") || strings.EqualFold(d.Name(), "GenshinImpact_Data") {
+			if g, err := InspectGenshin(filepath.Dir(path)); err == nil {
+				games = append(games, g)
+			}
+
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
 
 			return nil
 		}
@@ -41,16 +54,6 @@ func DiscoverGenshins(root string) ([]Genshin, error) {
 			return filepath.SkipDir
 		}
 
-		if d.Name() != "YuanShen_Data" && d.Name() != "GenshinImpact_Data" { // YuanShen_Data | GenshinImpact_Data
-			return nil
-		}
-
-		if info, err := os.Stat(filepath.Join(path, "StreamingAssets")); err == nil && info.IsDir() {
-			if g, err := InspectGenshin(filepath.Dir(path)); err == nil {
-				games = append(games, g)
-			}
-		}
-
 		return nil
 	})
 
@@ -63,42 +66,46 @@ func InspectGenshin(root string) (Genshin, error) {
 		return Genshin{}, err
 	}
 
-	config := make(map[string]string)
-
-	cfgPath := filepath.Join(absolute, "config.ini")
-	if cfg, err := ini.Load(cfgPath); err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
-			return Genshin{}, fmt.Errorf("read %s: %w", cfgPath, err)
-		}
-	} else {
-		for _, section := range cfg.Sections() {
-			for _, key := range section.Keys() {
-				config[key.Name()] = strings.Trim(strings.TrimSpace(key.String()), `"`)
-			}
-		}
-	}
-
-	if !strings.HasPrefix(config["game_biz"], "hk4e") { // hk4e_cn | hk4e_global | hk4e_bilibili
-		return Genshin{}, fmt.Errorf("%s: not hk4e (Genshin)", absolute)
-	}
-
 	entries, err := os.ReadDir(absolute)
 	if err != nil {
 		return Genshin{}, err
 	}
 
 	for _, entry := range entries {
-		if !entry.IsDir() || entry.Name() != "YuanShen_Data" && entry.Name() != "GenshinImpact_Data" { // YuanShen_Data | GenshinImpact_Data
+		game := Genshin{Root: absolute, Data: filepath.Join(absolute, entry.Name()), Ver: "%UNKNOWN%"}
+
+		switch {
+		case strings.EqualFold(entry.Name(), "YuanShen_Data"):
+			game.Biz = "hk4e_cn"
+		case strings.EqualFold(entry.Name(), "GenshinImpact_Data"):
+			game.Biz = "hk4e_global"
+		default:
 			continue
 		}
 
-		data := filepath.Join(absolute, entry.Name())
-		if info, err := os.Stat(filepath.Join(data, "StreamingAssets")); err != nil || !info.IsDir() {
+		if info, err := os.Stat(filepath.Join(game.Data, "StreamingAssets")); err != nil || !info.IsDir() {
 			continue
 		}
 
-		// game_biz前面就判空了, 所以不需要cmp.Or
-		return Genshin{Root: absolute, Data: data, Biz: config["game_biz"], Ver: cmp.Or(config["game_version"], "%UNKNOWN%")}, nil
+		config := make(map[string]string)
+
+		if cfg, err := ini.Load(filepath.Join(absolute, "config.ini")); err == nil {
+			for _, section := range cfg.Sections() {
+				for _, key := range section.Keys() {
+					config[key.Name()] = strings.Trim(strings.TrimSpace(key.String()), `"`)
+				}
+			}
+		}
+
+		if biz := config["game_biz"]; strings.HasPrefix(biz, "hk4e") { // hk4e_cn | hk4e_global | hk4e_bilibili
+			game.Biz = biz
+		}
+
+		if ver := config["game_version"]; ver != "" {
+			game.Ver = ver
+		}
+
+		return game, nil
 	}
 
 	return Genshin{}, fmt.Errorf("%s: not found Genshin", absolute)

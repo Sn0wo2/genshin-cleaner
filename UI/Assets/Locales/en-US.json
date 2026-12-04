@@ -12,7 +12,7 @@
     "scan.backendMissingTitle": "Backend missing",
     "scan.backendMissingBody": "Place genshin-cleaner-backend.exe next to the app executable.",
     "scan.failedTitle": "Scan failed",
-    "scan.noneBody": "No supported『Genshin Impact』installation was detected on this PC.",
+    "scan.noneBody": "No『Genshin Impact』installation found. Pick the game folder that contains YuanShen_Data or GenshinImpact_Data.",
     "install.placeholder": "Select...",
     "install.pick": "Select the『Genshin Impact』installation you want to manage.",
     "install.rescan": "Scan again",
