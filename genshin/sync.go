@@ -72,6 +72,7 @@ func PersistManifests(g Genshin) ([]string, error) {
 		}
 
 		persist := strings.Contains(name, "versions") && strings.Contains(name, "persist")
+
 		audio := strings.Contains(name, "audio") && strings.Contains(name, "versions")
 		if persist || audio {
 			out = append(out, path)
@@ -220,6 +221,7 @@ func rewritePersistManifest(data []byte, idx *stubIndex) ([]byte, int) {
 			// brace so the strict 7.1+ check has a value to compare.
 			if !bytes.Contains(line, []byte(`"hash"`)) {
 				body := bytes.TrimRight(line, "\r\n")
+
 				ending := line[len(body):]
 				if len(body) > 0 && body[len(body)-1] == '}' {
 					body = append(body[:len(body)-1:len(body)-1], []byte(`, "hash": "`+EmptyFileHash+`"}`)...)
@@ -261,6 +263,7 @@ func SyncManifests(g Genshin, stubPaths []string) (SyncResult, error) {
 
 	removed, bytesFreed, kept, cerr := CleanPersistentArtifacts(g, stubPaths)
 	res.RemovedCount, res.RemovedBytes, res.KeptCount = len(removed), bytesFreed, kept
+
 	if cerr != nil {
 		errs = errors.Join(errs, cerr)
 	}
@@ -335,6 +338,7 @@ func backupManifestFile(g Genshin, path string, data []byte) error {
 	if bytes.Contains(data, []byte(EmptyFileMD5)) {
 		return nil
 	}
+
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return err
 	}
@@ -522,6 +526,7 @@ func newestRevision(g Genshin) (string, string) {
 
 func compareNumeric(a, b string) int {
 	ai, aerr := strconv.ParseInt(a, 10, 64)
+
 	bi, berr := strconv.ParseInt(b, 10, 64)
 	if aerr != nil || berr != nil {
 		return strings.Compare(a, b)
