@@ -60,7 +60,7 @@ func readManifest(t *testing.T, path string) []manifestRec {
 
 	var out []manifestRec
 
-	for _, line := range strings.Split(string(raw), "\n") {
+	for line := range strings.SplitSeq(string(raw), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
@@ -216,6 +216,7 @@ func TestPostUpdateRepinsPersistManifests(t *testing.T) {
 		rec := findRec(readManifest(t, filepath.Join(g.Data, "Persistent", "res_versions_persist")), remote)
 		if rec == nil {
 			t.Errorf("res_versions_persist no longer lists %s", remote)
+
 			continue
 		}
 

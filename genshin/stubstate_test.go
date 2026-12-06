@@ -44,7 +44,7 @@ func hasEveryoneDenyWrite(t *testing.T, path string) bool {
 		t.Fatalf("StringToSid: %v", err)
 	}
 
-	for i := uint32(0); i < uint32(acl.AceCount); i++ {
+	for i := range uint32(acl.AceCount) {
 		var ace *windows.ACCESS_ALLOWED_ACE
 
 		if err := windows.GetAce(acl, i, &ace); err != nil {
@@ -147,6 +147,7 @@ func TestStubSatisfiesFufuStubPredicate(t *testing.T) {
 
 	if fufuIsStubbedAndLocked(t, path) && func() bool {
 		a, _ := windows.GetFileAttributes(windows.StringToUTF16Ptr(path))
+
 		return a&windows.FILE_ATTRIBUTE_READONLY != 0
 	}() {
 		t.Error("lock survived Unstub")

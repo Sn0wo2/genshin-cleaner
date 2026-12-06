@@ -259,7 +259,7 @@ func UnstubManifests(g Genshin, paths []string) ([]string, error) {
 
 		bakIdx := make(map[string][]byte)
 
-		for _, line := range bytes.Split(bak, []byte("\n")) {
+		for line := range bytes.SplitSeq(bak, []byte("\n")) {
 			var e struct {
 				RemoteName string `json:"remoteName"`
 			}

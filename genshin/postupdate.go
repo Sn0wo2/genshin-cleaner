@@ -38,7 +38,7 @@ func ManifestTracked(g Genshin) map[string]struct{} {
 			continue
 		}
 
-		for _, line := range bytes.Split(data, []byte("\n")) {
+		for line := range bytes.SplitSeq(data, []byte("\n")) {
 			var entry struct {
 				RemoteName string `json:"remoteName"`
 				LocalName  string `json:"localName"`
@@ -95,6 +95,7 @@ func PostUpdate(g Genshin, editor bool) (PostUpdateResult, error) {
 		for path := range state {
 			targets = append(targets, path)
 		}
+
 		sort.Strings(targets)
 	} else {
 		rules, err := CollectRules(g, editor)
@@ -122,6 +123,7 @@ func PostUpdate(g Genshin, editor bool) (PostUpdateResult, error) {
 			// v14-style plain stub is what the game sees.
 			if lerr := StubPlain(path); lerr != nil {
 				errs = errors.Join(errs, fmt.Errorf("%s: %w", path, lerr))
+
 				continue
 			}
 
@@ -129,6 +131,7 @@ func PostUpdate(g Genshin, editor bool) (PostUpdateResult, error) {
 		} else {
 			if serr := StubPlain(path); serr != nil {
 				errs = errors.Join(errs, fmt.Errorf("%s: %w", path, serr))
+
 				continue
 			}
 
@@ -147,6 +150,7 @@ func PostUpdate(g Genshin, editor bool) (PostUpdateResult, error) {
 		res.Backup, res.Manifests = sync.Backup, sync.Manifests
 		res.FreedBytes += sync.RemovedBytes
 		res.Sync = sync
+
 		if serr != nil {
 			errs = errors.Join(errs, serr)
 		}
