@@ -3,7 +3,8 @@
         <OutputType>WinExe</OutputType>
         <AssemblyName>genshin-cleaner</AssemblyName>
         <ApplicationIcon>Assets\AppIcon.ico</ApplicationIcon>
-        <TargetFramework>net8.0-windows10.0.26100.0</TargetFramework>
+        <TargetFramework>net7.0-windows10.0.17763.0</TargetFramework>
+        <LangVersion>12</LangVersion>
         <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
         <RootNamespace>UI</RootNamespace>
         <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -19,7 +20,6 @@
         <EnableMsixTooling>true</EnableMsixTooling>
         <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
         <SelfContained>true</SelfContained>
-        <WindowsSdkPackageVersion>10.0.26100.56</WindowsSdkPackageVersion>
         <WinUISDKReferences>false</WinUISDKReferences>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
@@ -39,12 +39,28 @@
     <ItemGroup>
         <PackageReference Include="CliWrap" Version="3.10.5"/>
         <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.3231"/>
-        <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.0"/>
+        <!-- modular WinAppSDK references keep onnxruntime/DirectML/ML/AI/Search/Widgets payloads out of the app dir;
+             DWrite is restored explicitly because self-contained apps ship DWriteCore.dll next to the exe -->
+        <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.0"/>
+        <PackageReference Include="Microsoft.WindowsAppSDK.DWrite" Version="2.7.0"/>
+        <PackageReference Include="Microsoft.WindowsAppSDK.Runtime" Version="2.7.0"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <!-- ILLink must not strip these: Microsoft.WinUI.dll carries the generated XamlControlsXamlMetadataProvider
+             metadata the XAML engine resolves types through, and WinRT.Runtime/System.Linq.Expressions carry the
+             interop + property-accessor machinery behind classic {Binding}. Without the roots the app crashes
+             (0xc000027b) at startup. -->
+        <TrimmerRootAssembly Include="Microsoft.WinUI"/>
+        <TrimmerRootAssembly Include="WinRT.Runtime"/>
+        <TrimmerRootAssembly Include="System.Linq.Expressions"/>
     </ItemGroup>
 
     <PropertyGroup>
         <PublishReadyToRun>False</PublishReadyToRun>
-        <PublishTrimmed>False</PublishTrimmed>
+        <PublishTrimmed>True</PublishTrimmed>
+        <TrimMode>partial</TrimMode>
+        <CheckEolTargetFramework>false</CheckEolTargetFramework>
     </PropertyGroup>
 
     <Target Name="GenerateBackendManifest" BeforeTargets="BuildGoBackend" Condition="'$(DesignTimeBuild)' != 'true' AND '$(DotNetBuildPass)' == ''" Inputs="..\backend.manifest" Outputs="..\rsrc_windows_$(GoArch).syso">

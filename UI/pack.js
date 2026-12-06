@@ -1,6 +1,6 @@
 const { spawnSync } = require("node:child_process")
 const { randomUUID } = require("node:crypto")
-const { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } = require("node:fs")
+const { existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } = require("node:fs")
 const path = require("node:path")
 const { parseArgs } = require("node:util")
 
@@ -11,7 +11,9 @@ function main() {
     allowPositionals: true,
     options: {
       output: { type: "string" },
+      portable: { type: "string" },
       version: { type: "string" },
+      "self-contained": { type: "string" },
     },
   })
   const arch = positionals[0] ?? "x64"
@@ -47,8 +49,22 @@ function main() {
     BACKEND_VERSION = raw
   }
 
+  // The default flavor bundles every runtime (works out of the box); the "-lite"
+  // flavor runs against runtimes installed on the machine (.NET Desktop Runtime +
+  // Windows App SDK Runtime).
+  const selfContained = values["self-contained"] !== "false"
+  const suffix = selfContained ? "" : "-lite"
   const PUBLISH = path.join(ROOT, "dist", "publish")
-  const MSI = path.resolve(values.output ?? path.join(ROOT, "dist", "Installer", `genshin-cleaner-${VERSION}-${arch}.msi`))
+  const MSI = values.output !== undefined
+    ? path.resolve(values.output)
+    : values.portable === undefined
+      ? path.resolve(ROOT, "dist", "Installer", `genshin-cleaner-${VERSION}${suffix}-${arch}.msi`)
+      : null
+  const PORTABLE = values.portable !== undefined
+    ? path.resolve(values.portable)
+    : values.output === undefined
+      ? path.resolve(ROOT, "dist", "Portable", `genshin-cleaner-${VERSION}-portable${suffix}-${arch}.zip`)
+      : null
 
   rmSync(PUBLISH, { recursive: true, force: true })
   run("dotnet", [
@@ -58,7 +74,11 @@ function main() {
     `-p:Platform=${arch}`,
     `-p:RuntimeIdentifier=win-${arch.toLowerCase()}`,
     `-p:BackendVersion=${BACKEND_VERSION}`,
-    "--self-contained", "true",
+    "--self-contained", String(selfContained),
+    `-p:WindowsAppSDKSelfContained=${selfContained}`,
+    // ILLink refuses framework-dependent publishing (NETSDK1102), so trimming
+    // only applies to the self-contained flavor.
+    `-p:PublishTrimmed=${selfContained}`,
     `-p:PublishDir=${PUBLISH}${path.sep}`,
   ])
 
@@ -66,27 +86,54 @@ function main() {
     throw new Error("Published WinUI resources are missing: genshin-cleaner.pri")
   }
 
-  mkdirSync(path.dirname(MSI), { recursive: true })
-  rmSync(MSI, { force: true })
-  rmSync(path.join(path.dirname(MSI), `${path.basename(MSI, path.extname(MSI))}.wixpdb`), { force: true })
-  let replacements = 0
-  const patched = installer.replace(/(<Package\b[^>]*?\bVersion=")[^"]+(")/, (whole, prefix, suffix) => {
-    replacements += 1
-    return `${prefix}${VERSION}${suffix}`
-  })
-  if (replacements !== 1) throw new Error("Could not set the WiX package version")
-  const tempInstaller = path.join(ROOT, `.installer-${randomUUID()}.wxs`)
-  writeFileSync(tempInstaller, patched, "utf8")
-  try {
-    run("wix", [
-      "build", "-nologo", "-arch", arch.toLowerCase(), "-culture", "zh-CN",
-      "-ext", "WixToolset.UI.wixext/7.0.1",
-      "-d", `PUBLISH=${PUBLISH}`, "-o", MSI, tempInstaller,
-    ], { cwd: ROOT })
-  } finally {
-    unlinkSync(tempInstaller)
+  if (MSI !== null) {
+    mkdirSync(path.dirname(MSI), { recursive: true })
+    rmSync(MSI, { force: true })
+    rmSync(path.join(path.dirname(MSI), `${path.basename(MSI, path.extname(MSI))}.wixpdb`), { force: true })
+    let replacements = 0
+    const patched = installer.replace(/(<Package\b[^>]*?\bVersion=")[^"]+(")/, (whole, prefix, suffix) => {
+      replacements += 1
+      return `${prefix}${VERSION}${suffix}`
+    })
+    if (replacements !== 1) throw new Error("Could not set the WiX package version")
+    const tempInstaller = path.join(ROOT, `.installer-${randomUUID()}.wxs`)
+    writeFileSync(tempInstaller, patched, "utf8")
+    try {
+      run("wix", [
+        "build", "-nologo", "-arch", arch.toLowerCase(), "-culture", "zh-CN",
+        "-ext", "WixToolset.UI.wixext/7.0.1",
+        "-d", `PUBLISH=${PUBLISH}`, "-o", MSI, tempInstaller,
+      ], { cwd: ROOT })
+    } finally {
+      unlinkSync(tempInstaller)
+    }
+    console.log(MSI)
   }
-  console.log(MSI)
+
+  if (PORTABLE !== null) {
+    zipPublish(PUBLISH, PORTABLE)
+    console.log(PORTABLE)
+  }
+}
+
+function zipPublish(publish, zip) {
+  const dir = path.dirname(zip)
+  mkdirSync(dir, { recursive: true })
+  rmSync(zip, { force: true })
+  const staging = path.join(dir, "genshin-cleaner")
+  rmSync(staging, { recursive: true, force: true })
+  renameSync(publish, staging)
+  try {
+    run(tarExe(), ["-a", "-c", "-f", zip, "genshin-cleaner"], { cwd: dir })
+  } finally {
+    rmSync(staging, { recursive: true, force: true })
+  }
+}
+
+function tarExe() {
+  const exe = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe")
+  if (!existsSync(exe)) throw new Error("System32 tar.exe is required to build the portable zip")
+  return exe
 }
 
 function run(command, args, options = {}) {

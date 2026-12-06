@@ -17,8 +17,10 @@ builds:
       - -s -w -X github.com/Sn0wo2/genshin-cleaner/stdjson.buildVersion={{.Version}}
     hooks:
       post:
-        - '{{ if eq .Arch "amd64" }}node UI/pack.js x64 --version "{{ .Version }}" --output "dist/Installer/genshin-cleaner-{{ .Version }}-x64.msi"{{ end }}'
-        - '{{ if eq .Arch "amd64" }}node UI/pack.js x86 --version "{{ .Version }}" --output "dist/Installer/genshin-cleaner-{{ .Version }}-x86.msi"{{ end }}'
+        - '{{ if eq .Arch "amd64" }}node UI/pack.js x64 --version "{{ .Version }}" --output "dist/Installer/genshin-cleaner-{{ .Version }}-x64.msi" --portable "dist/Portable/genshin-cleaner-{{ .Version }}-portable-x64.zip"{{ end }}'
+        - '{{ if eq .Arch "amd64" }}node UI/pack.js x86 --version "{{ .Version }}" --output "dist/Installer/genshin-cleaner-{{ .Version }}-x86.msi" --portable "dist/Portable/genshin-cleaner-{{ .Version }}-portable-x86.zip"{{ end }}'
+        - '{{ if eq .Arch "amd64" }}node UI/pack.js x64 --version "{{ .Version }}" --self-contained false --output "dist/Installer/genshin-cleaner-{{ .Version }}-lite-x64.msi" --portable "dist/Portable/genshin-cleaner-{{ .Version }}-portable-lite-x64.zip"{{ end }}'
+        - '{{ if eq .Arch "amd64" }}node UI/pack.js x86 --version "{{ .Version }}" --self-contained false --output "dist/Installer/genshin-cleaner-{{ .Version }}-lite-x86.msi" --portable "dist/Portable/genshin-cleaner-{{ .Version }}-portable-lite-x86.zip"{{ end }}'
 
 before:
   hooks:
@@ -27,6 +29,11 @@ before:
 
 archives:
   - formats: [zip]
+
+checksum:
+  extra_files:
+    - glob: dist/Installer/*.msi
+    - glob: dist/Portable/*.zip
 
 snapshot:
   version_template: "{{ .Version }}-next"
@@ -65,7 +72,10 @@ release:
   replace_existing_artifacts: true
   extra_files:
     - glob: dist/Installer/*.msi
+    - glob: dist/Portable/*.zip
   header: |
     {{ if .Prerelease }}
     > ⚠️ **WARNING: This is a pre-release version and is not recommended for production use.**
     {{ end }}
+    > ℹ️ 默认安装包与压缩包已内置全部运行时，开箱即用。
+    > `lite` 版本不内置运行时（体积更小）：需先安装 [.NET Desktop Runtime 7.0 或更新](https://dotnet.microsoft.com/download/dotnet/7.0/runtime) 与 [Windows App SDK Runtime](https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads)（x64/x86 按系统选择）。

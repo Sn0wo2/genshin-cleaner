@@ -95,6 +95,7 @@ jobs:
           path: |
             dist/*.zip
             dist/Installer/*.msi
+            dist/Portable/*.zip
             dist/*checksums.txt
             dist/artifacts.json
             dist/metadata.json
