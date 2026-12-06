@@ -33,13 +33,15 @@ var buildVersion = Version
 const Protocol = 1
 
 const (
-	StageScan     = "scan"
-	StageList     = "list"
-	StageDryRun   = "dry-run"
-	StageDelete   = "delete"
-	StageStub     = "stub"
-	StageUnstub   = "unstub"
-	StageStubScan = "stub-scan"
+	StageScan       = "scan"
+	StageList       = "list"
+	StageDryRun     = "dry-run"
+	StageDelete     = "delete"
+	StageStub       = "stub"
+	StageUnstub     = "unstub"
+	StageStubScan   = "stub-scan"
+	StageRestore    = "restore"
+	StagePostUpdate = "post-update"
 )
 
 type Data struct {

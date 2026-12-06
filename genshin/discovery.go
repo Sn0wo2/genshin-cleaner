@@ -43,7 +43,7 @@ func DiscoverGenshins(root string) ([]Genshin, error) {
 		}
 
 		switch strings.ToLower(d.Name()) {
-		case "windows", "$recycle.bin", "system volume information", "recovery",
+		case backupDir, "windows", "$recycle.bin", "system volume information", "recovery",
 			"$sysreset", "msocache", "perflogs", "temp", "intel", "amd", "nvidia",
 			"scoop", "chocolatey", "windowsapps", "programdata", "msvc", "msvcshared",
 			"node_modules", ".git", "venv", ".venv", "target":

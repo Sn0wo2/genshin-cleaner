@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strings"
 
@@ -23,24 +24,34 @@ import (
 )
 
 func main() {
+	os.Exit(run())
+}
+
+func run() (code int) {
 	var opts struct {
-		list          bool
-		delete        bool
-		stub          bool
-		unstub        bool
-		stubs         bool
-		editor        bool
-		debug         bool
-		stdin         bool
-		selectionFile string
-		resultFile    string
-		protocol      int
+		list            bool
+		delete          bool
+		stub            bool
+		unstub          bool
+		stubs           bool
+		editor          bool
+		debug           bool
+		stdin           bool
+		selectionFile   string
+		resultFile      string
+		protocol        int
+		noManifest      bool
+		restoreManifest bool
+		postUpdate      bool
 	}
 	pflag.BoolVar(&opts.list, "list", false, "list detected installs and exit")
-	pflag.BoolVar(&opts.delete, "delete", false, "actually delete (default: dry run)")
-	pflag.BoolVar(&opts.stub, "stub", false, "stub+lock instead of delete: truncate to 0 bytes and deny write/delete")
-	pflag.BoolVar(&opts.unstub, "unstub", false, "remove stub locks (unlock), letting the launcher re-download")
-	pflag.BoolVar(&opts.stubs, "stubs", false, "list stubbed (0-byte locked) cleanup targets and exit")
+	pflag.BoolVar(&opts.postUpdate, "post-update", false, "re-stub cleanup targets restored by a launcher update and re-pin the manifests")
+	pflag.BoolVar(&opts.noManifest, "no-manifest", false, "do not rewrite or back up the persist manifests when deleting or stubbing")
+	pflag.BoolVar(&opts.restoreManifest, "restore-manifest", false, "restore the persist manifests saved before the first cleanup of this game version and exit")
+	pflag.BoolVar(&opts.delete, "delete", false, "actually delete untracked files (default: dry run)")
+	pflag.BoolVar(&opts.stub, "stub", false, "replace cleanup targets with plain 0-byte stubs and sync the persist manifests")
+	pflag.BoolVar(&opts.unstub, "unstub", false, "remove legacy stub locks and restore their persist manifest entries")
+	pflag.BoolVar(&opts.stubs, "stubs", false, "list stubbed (0-byte) cleanup targets and exit")
 	pflag.BoolVar(&opts.editor, "editor", false, "also clean BeyondAssistEditor (UGC editor)")
 	pflag.BoolVar(&opts.stdin, "stdin", false, `read selection JSON {"keep":[],"drop":[]} from stdin`)
 	pflag.StringVar(&opts.selectionFile, "selection-file", "", `read selection JSON {"keep":[],"drop":[]} from file (used to hand state to an elevated relaunch)`)
@@ -64,7 +75,8 @@ func main() {
 		if err != nil {
 			stdjson.Init(opts.debug)
 			emitResult(stdjson.StatusResultFailed, "open result file: "+err.Error(), stdjson.NoData())
-			os.Exit(1)
+
+			return 1
 		}
 
 		output = file
@@ -72,31 +84,45 @@ func main() {
 
 	stdjson.InitTo(opts.debug, output)
 
+	// Unexpected panics must reach the caller as a failed result (with stack)
+	// instead of only crashing to stderr, where the UI would lose the details.
+	defer func() {
+		if r := recover(); r != nil {
+			emitResult(stdjson.StatusResultFailed,
+				fmt.Sprintf("backend panic: %v\n%s", r, debug.Stack()), stdjson.NoData())
+
+			code = 1
+		}
+	}()
+
 	dir := ""
 
 	if args := pflag.Args(); len(args) > 1 {
 		emitResult(stdjson.StatusResultFailed, "too many arguments, pass one game dir", stdjson.NoData())
-		os.Exit(1)
+
+		return 1
 	} else if len(args) == 1 {
 		dir = args[0]
 	}
 
 	if opts.protocol < 1 {
 		emitResult(stdjson.StatusResultFailed, "unsupported protocol version", stdjson.NoData())
-		os.Exit(1)
+
+		return 1
 	}
 
 	actions := 0
 
-	for _, on := range []bool{opts.list, opts.delete, opts.stub, opts.unstub, opts.stubs} {
+	for _, on := range []bool{opts.list, opts.delete, opts.stub, opts.unstub, opts.stubs, opts.restoreManifest, opts.postUpdate} {
 		if on {
 			actions++
 		}
 	}
 
 	if actions > 1 {
-		emitResult(stdjson.StatusResultFailed, "--list, --delete, --stub and --unstub are mutually exclusive", stdjson.NoData())
-		os.Exit(1)
+		emitResult(stdjson.StatusResultFailed, "--list, --delete, --stub, --unstub, --stubs, --restore-manifest and --post-update are mutually exclusive", stdjson.NoData())
+
+		return 1
 	}
 
 	sel := genshin.Selection{}
@@ -113,15 +139,26 @@ func main() {
 
 		if inputErr != nil {
 			emitResult(stdjson.StatusResultFailed, "read selection: "+inputErr.Error(), stdjson.NoData())
-			os.Exit(1)
+
+			return 1
 		}
 
 		if len(bytes.TrimSpace(data)) > 0 {
 			if err := json.Unmarshal(data, &sel); err != nil {
 				emitResult(stdjson.StatusResultFailed, "read selection: "+err.Error(), stdjson.NoData())
-				os.Exit(1)
+
+				return 1
 			}
 		}
+	}
+
+	// Mutating actions must never fall back to "every cleanup target": without
+	// an explicit selection they act on nothing, and the UI always sends one.
+	if (opts.delete || opts.stub || opts.unstub) && opts.selectionFile == "" && !opts.stdin {
+		emitResult(stdjson.StatusResultFailed,
+			"no selection given: pass --stdin or --selection-file to choose cleanup targets", stdjson.NoData())
+
+		return 1
 	}
 
 	var (
@@ -138,7 +175,8 @@ func main() {
 		if err != nil {
 			if len(games) == 0 {
 				emitResult(stdjson.StatusResultFailed, err.Error(), stdjson.NoData())
-				os.Exit(1)
+
+				return 1
 			}
 
 			failed = err
@@ -256,7 +294,7 @@ func main() {
 		emitResult(status, "listed detected genshin installs", stdjson.NewListData(games, failed))
 
 		if failed != nil {
-			os.Exit(2)
+			return 2
 		}
 
 		return
@@ -264,19 +302,22 @@ func main() {
 
 	if len(games) == 0 {
 		emitResult(stdjson.StatusResultFailed, "genshin not found, pass the game dir (or its parent)", stdjson.NoData())
-		os.Exit(1)
+
+		return 1
 	}
 
 	if len(games) > 1 {
 		emitResult(stdjson.StatusResultFailed, "multiple genshin installs found, pass one game dir",
 			stdjson.NewListData(games, failed))
-		os.Exit(1)
+
+		return 1
 	}
 
 	rules, err := genshin.CollectRules(games[0], opts.editor)
 	if err != nil && (opts.delete || rules == nil) {
 		emitResult(stdjson.StatusResultFailed, "failed to scan cleanup targets: "+err.Error(), stdjson.NoData())
-		os.Exit(1)
+
+		return 1
 	}
 
 	rules = sel.Apply(rules)
@@ -288,12 +329,10 @@ func main() {
 
 	total := int64(0)
 	rulesOut := make([]stdjson.Rule, 0, len(rules))
-	ruleSizes := make(map[string]int64, len(rules))
 	count := 0
 
 	for _, r := range rules {
 		targets := make([]stdjson.Target, 0, len(r.Targets))
-		ruleSize := int64(0)
 
 		for p, t := range r.Targets {
 			target := stdjson.Target{Path: p}
@@ -302,13 +341,13 @@ func main() {
 				size := info.Size()
 
 				target.SizeBytes = &size
-				if opts.stubs == (size != 0) {
+				if (opts.stubs || opts.unstub) == (size != 0) {
 					continue
 				}
 
-				ruleSize += size
+				total += size
 			} else {
-				if opts.stubs {
+				if opts.stubs || opts.unstub {
 					continue
 				}
 
@@ -318,8 +357,6 @@ func main() {
 			targets = append(targets, target)
 		}
 
-		total += ruleSize
-		ruleSizes[r.Id] = ruleSize
 		count += len(targets)
 		slices.SortFunc(targets, func(a, b stdjson.Target) int {
 			sa, sb := int64(0), int64(0)
@@ -340,20 +377,16 @@ func main() {
 		rulesOut = append(rulesOut, stdjson.Rule{Id: r.Id, Params: r.Params, Targets: targets})
 	}
 
-	slices.SortFunc(rulesOut, func(a, b stdjson.Rule) int {
-		if order := cmp.Compare(ruleSizes[b.Id], ruleSizes[a.Id]); order != 0 {
-			return order
-		}
-
-		return strings.Compare(a.Id, b.Id)
-	})
+	// rulesOut keeps the CollectRules order: traveler cutscenes first, then
+	// regions in story order, then audio, junk and caches. Files stay sorted
+	// by size so the biggest items surface first inside each group.
 
 	status := stdjson.StatusResultOK
 	if failed != nil {
 		status = stdjson.StatusResultPartial
 	}
 
-	if !opts.delete && !opts.stub && !opts.unstub {
+	if !opts.delete && !opts.stub && !opts.unstub && !opts.restoreManifest && !opts.postUpdate {
 		stage, msg := stdjson.StageDryRun, "dry run: files that would be cleaned"
 		if opts.stubs {
 			stage, msg = stdjson.StageStubScan, "stub scan: locked stub files"
@@ -363,7 +396,7 @@ func main() {
 			stdjson.NewDryRunData(games[0], stage, count, total, rulesOut, failed))
 
 		if failed != nil {
-			os.Exit(2)
+			return 2
 		}
 
 		return
@@ -372,7 +405,8 @@ func main() {
 	processes, err := process.Processes()
 	if err != nil {
 		emitResult(stdjson.StatusResultFailed, "failed to check running processes: "+err.Error(), stdjson.NoData())
-		os.Exit(1)
+
+		return 1
 	}
 
 	for _, proc := range processes {
@@ -381,12 +415,68 @@ func main() {
 		name = strings.ReplaceAll(strings.ToLower(name), " ", "")
 		if strings.Contains(name, "yuanshen") || strings.Contains(name, "genshinimpact") {
 			emitResult(stdjson.StatusResultFailed, "genshin is running, close it before cleaning", stdjson.NoData())
-			os.Exit(1)
+
+			return 1
 		}
+	}
+
+	if opts.postUpdate {
+		res, perr := genshin.PostUpdate(games[0], opts.editor)
+		if perr != nil {
+			failed = errors.Join(failed, perr)
+			status = stdjson.StatusResultPartial
+		}
+
+		doneItems := len(res.Restubbed) + len(res.Relocked)
+
+		stdjson.Log(stdjson.StatusLogInfo, fmt.Sprintf(
+			"post-update: re-stubbed %d, normalized %d, manifests %d, reclaimed %d bytes",
+			len(res.Restubbed), len(res.Relocked), len(res.Manifests), res.FreedBytes), stdjson.NoData())
+
+		emitResult(status, fmt.Sprintf("post-update finished: %d re-stubbed, %d normalized", len(res.Restubbed), len(res.Relocked)),
+			stdjson.NewDeleteData(games[0], stdjson.StagePostUpdate, doneItems, res.FreedBytes, doneItems, res.FreedBytes, failed))
+
+		if failed != nil {
+			return 2
+		}
+
+		return
+	}
+
+	if opts.restoreManifest {
+		restored, rerr := genshin.RestoreManifests(games[0])
+		if rerr != nil && len(restored) == 0 {
+			emitResult(stdjson.StatusResultFailed, "restore manifests: "+rerr.Error(), stdjson.NoData())
+
+			return 1
+		}
+
+		failed = errors.Join(failed, rerr)
+		if failed != nil {
+			status = stdjson.StatusResultPartial
+		}
+
+		emitResult(status, "manifests restored",
+			stdjson.NewDeleteData(games[0], stdjson.StageRestore, len(restored), 0, len(restored), 0, failed))
+
+		if failed != nil {
+			return 2
+		}
+
+		return
 	}
 
 	freed := int64(0)
 	done := 0
+	stubbedInstead := 0
+
+	// Removing a manifest-tracked media asset is strictly worse than keeping a
+	// stub: every launcher treats a missing file as broken, while a 0-byte file
+	// is something the in-game patcher accepts once res_versions_persist says
+	// the empty-file triple is the expected value.
+	tracked := genshin.ManifestTracked(games[0])
+
+	var handled, stubbed []string
 
 	for _, r := range rulesOut {
 		for _, t := range r.Targets {
@@ -396,15 +486,22 @@ func main() {
 
 			var err error
 
+			_, isTracked := tracked[strings.ToLower(filepath.Clean(t.Path))]
+
 			switch {
 			case opts.stub:
-				if err = genshin.Stub(t.Path); err == nil {
+				if err = genshin.StubPlain(t.Path); err == nil {
 					freed += *t.SizeBytes
 				}
 			case opts.unstub:
 				err = genshin.Unstub(t.Path)
 			default:
-				if err = os.RemoveAll(t.Path); err == nil {
+				if isTracked {
+					if err = genshin.StubPlain(t.Path); err == nil {
+						freed += *t.SizeBytes
+						stubbedInstead++
+					}
+				} else if err = os.RemoveAll(t.Path); err == nil {
 					freed += *t.SizeBytes
 				}
 			}
@@ -413,7 +510,43 @@ func main() {
 				failed = errors.Join(failed, &stdjson.PathError{Path: t.Path, Reason: err.Error()})
 			} else {
 				done++
+
+				handled = append(handled, t.Path)
+				if opts.stub || opts.unstub || isTracked {
+					stubbed = append(stubbed, t.Path)
+				}
 			}
+		}
+	}
+
+	if !opts.noManifest && len(handled) > 0 {
+		if opts.unstub {
+			changed, merr := genshin.UnstubManifests(games[0], handled)
+			if merr != nil {
+				failed = errors.Join(failed, merr)
+			}
+
+			stdjson.Log(stdjson.StatusLogInfo, fmt.Sprintf("manifests updated: %d", len(changed)), stdjson.NoData())
+		} else if len(stubbed) > 0 {
+			sync, serr := genshin.SyncManifests(games[0], stubbed)
+			if serr != nil {
+				failed = errors.Join(failed, serr)
+			}
+
+			freed += sync.RemovedBytes
+
+			stdjson.Log(stdjson.StatusLogInfo, fmt.Sprintf("persist manifests synchronized: %s (backup: %s)",
+				sync.DescribeSync(), sync.Backup), stdjson.NoData())
+		}
+	}
+
+	if len(stubbed) > 0 {
+		if opts.unstub {
+			if serr := genshin.RemoveStubPaths(games[0], stubbed); serr != nil {
+				failed = errors.Join(failed, serr)
+			}
+		} else if serr := genshin.SaveStubPaths(games[0], stubbed); serr != nil {
+			failed = errors.Join(failed, serr)
 		}
 	}
 
@@ -428,12 +561,20 @@ func main() {
 		stage, msg = stdjson.StageUnstub, "unlocking finished"
 	}
 
+	if stubbedInstead > 0 {
+		msg = fmt.Sprintf("%s (%d manifest-tracked media file(s) stubbed instead of deleted)", msg, stubbedInstead)
+		stdjson.Log(stdjson.StatusLogInfo, fmt.Sprintf(
+			"%d manifest-tracked media file(s) kept as locked stubs instead of being deleted", stubbedInstead), stdjson.NoData())
+	}
+
 	emitResult(status, msg,
 		stdjson.NewDeleteData(games[0], stage, count, total, done, freed, failed))
 
 	if failed != nil {
-		os.Exit(2)
+		return 2
 	}
+
+	return 0
 }
 
 func emitResult(status stdjson.Status, msg string, data any) {

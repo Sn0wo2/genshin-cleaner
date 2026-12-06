@@ -107,14 +107,30 @@ func CollectRules(g Genshin, editor bool) ([]ScanRule, error) {
 	ugc := scanner.Scan(filepath.Join(streaming, "AudioAssets", "BeyondUGC"), nil)
 	maps.Copy(ugc, scanner.Scan(filepath.Join(g.Data, "Persistent", "AudioAssets", "BeyondUGC"), nil))
 
+	// Everything else under AudioAssets is a real .pck bank (voice languages,
+	// Music0..Music31). They are listed by res_versions_persist just like the
+	// cutscenes, so they belong to the same stub set. BeyondUGC and MusicGame
+	// have their own rule ids; skip them here to avoid double counting.
+	audioPacks := scanner.Scan(filepath.Join(streaming, "AudioAssets"), func(rel string) bool {
+		lower := strings.ToLower(rel)
+
+		return !strings.HasPrefix(lower, "beyondugc/") && !strings.HasPrefix(lower, "musicgame/")
+	})
+
 	rules := make([]ScanRule, 0, len(cutsceneRules)+5)
 	for _, r := range cutsceneRules {
 		rules = append(rules, ScanRule{Id: r.Id, Targets: cutscenes[r.Id]})
 	}
 
+	// cutsceneOther holds every .usm that matches none of the region keywords.
+	// It used to be filled and then dropped on the floor, which silently
+	// excluded those files from every clean/stub/post-update pass.
+	rules = append(rules, ScanRule{Id: "cutsceneOther", Targets: cutscenes["cutsceneOther"]})
+
 	rules = append(rules,
 		ScanRule{Id: "beyondUgc", Targets: ugc},
 		ScanRule{Id: "musicGame", Targets: scanner.Scan(filepath.Join(streaming, "AudioAssets", "MusicGame"), nil)},
+		ScanRule{Id: "audioAssets", Targets: audioPacks},
 		ScanRule{Id: "logsJunk", Targets: logs},
 	)
 
