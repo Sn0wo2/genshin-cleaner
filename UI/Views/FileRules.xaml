@@ -30,6 +30,7 @@
                                 <TextBlock Text="{Binding Note}"
                                            Style="{ThemeResource CaptionTextBlockStyle}"
                                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                           TextWrapping="Wrap"
                                            Visibility="{Binding NoteVisibility}" />
                             </StackPanel>
                             <TextBlock Grid.Column="2"

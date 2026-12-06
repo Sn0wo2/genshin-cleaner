@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using CliWrap;
 using Microsoft.UI.Xaml;
 
@@ -54,15 +55,21 @@ public static class L
             using var doc = JsonDocument.Parse(File.ReadAllText(
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "GenshinCleaner", "settings.json")));
-            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
-                doc.RootElement.TryGetProperty("language", out var languageEl) &&
-                languageEl.ValueKind == JsonValueKind.String &&
-                languageEl.GetString() is { } saved &&
-                _packs.TryGetValue(saved, out var savedPack))
+            if (doc.RootElement.ValueKind == JsonValueKind.Object)
             {
-                CurrentLocale = saved;
-                _current = savedPack;
-                return;
+                if (doc.RootElement.TryGetProperty("disclaimerAccepted", out var acceptedEl) &&
+                    acceptedEl.ValueKind == JsonValueKind.True)
+                    DisclaimerAccepted = true;
+
+                if (doc.RootElement.TryGetProperty("language", out var languageEl) &&
+                    languageEl.ValueKind == JsonValueKind.String &&
+                    languageEl.GetString() is { } saved &&
+                    _packs.TryGetValue(saved, out var savedPack))
+                {
+                    CurrentLocale = saved;
+                    _current = savedPack;
+                    return;
+                }
             }
         }
         catch
@@ -82,6 +89,7 @@ public static class L
     }
 
     public static string CurrentLocale { get; private set; } = FallbackLocale;
+    public static bool DisclaimerAccepted { get; private set; }
     public static IReadOnlyList<Language> Languages { get; } = _languages;
 
     public static event EventHandler? LanguageChanged;
@@ -93,20 +101,34 @@ public static class L
         _current = pack;
         CurrentLocale = locale;
         _culture = null;
+        SaveSettings();
+
+        LanguageChanged?.Invoke(null, EventArgs.Empty);
+        Loc.Instance.Refresh();
+    }
+
+    public static void AcceptDisclaimer()
+    {
+        if (DisclaimerAccepted) return;
+
+        DisclaimerAccepted = true;
+        SaveSettings();
+    }
+
+    private static void SaveSettings()
+    {
         try
         {
             var settingsPath = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "GenshinCleaner", "settings.json");
             Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!);
-            File.WriteAllText(settingsPath, JsonSerializer.Serialize(new { language = locale }));
+            File.WriteAllText(settingsPath,
+                JsonSerializer.Serialize(new SettingsDto(CurrentLocale, DisclaimerAccepted), ProtocolJson.Default.SettingsDto));
         }
         catch
         {
         }
-
-        LanguageChanged?.Invoke(null, EventArgs.Empty);
-        Loc.Instance.Refresh();
     }
 
     private static string? Lookup(string key)
@@ -177,7 +199,8 @@ public sealed class Backend(string exePath)
     public Task<Result> Act(string action, string root, IEnumerable<string> files, IProgress<Progress>? progress = null,
         CancellationToken ct = default)
     {
-        return Run(action, root, JsonSerializer.Serialize(new { keep = files }), progress, ct);
+        return Run(action, root, JsonSerializer.Serialize(new SelectionDto(files), ProtocolJson.Default.SelectionDto),
+            progress, ct);
     }
 
     private async Task<Result> Run(string action, string? root, string? selection, IProgress<Progress>? progress,
@@ -189,7 +212,7 @@ public sealed class Backend(string exePath)
         if (!string.IsNullOrEmpty(root)) args.Add(root);
 
         Result? result = null;
-        const int stderrLimit = 5;
+        const int stderrLimit = 40;
         var stderrTail = new Queue<string>(stderrLimit);
 
         try
@@ -218,23 +241,29 @@ public sealed class Backend(string exePath)
             if (result is not null) return result;
 
             var tail = string.Join("\n", stderrTail);
-            return new Result(500, "backend exited without a result (exit code " + exit.ExitCode + ")" +
-                                   (tail.Length > 0 ? "\n" + tail : ""), default);
+            if (tail.Length > 4000) tail = "…\n" + tail[^4000..];
+
+            return new Result(500,
+                $"backend {action} failed: exit code {exit.ExitCode}\ncommand: {exePath} {string.Join(' ', args)}" +
+                (tail.Length > 0 ? $"\n--- stderr ---\n{tail}" : ""), default);
         }
         catch (Exception ex)
         {
-            return new Result(500, "backend launch failed: " + ex.Message, default);
+            return new Result(500,
+                $"backend {action} failed to launch: {exePath} {string.Join(' ', args)}\n{ex}", default);
         }
     }
 
     public async Task<Result?> ElevatedAct(string action, string root, IEnumerable<string> files)
     {
-        var temp = Directory.CreateTempSubdirectory("genshin-cleaner-");
+        var temp = Directory.CreateDirectory(
+            Path.Combine(Path.GetTempPath(), "genshin-cleaner-" + Path.GetRandomFileName()));
         try
         {
             var sel = Path.Combine(temp.FullName, "selection.json");
             var res = Path.Combine(temp.FullName, "result.json");
-            await File.WriteAllTextAsync(sel, JsonSerializer.Serialize(new { keep = files }));
+            await File.WriteAllTextAsync(sel,
+                JsonSerializer.Serialize(new SelectionDto(files), ProtocolJson.Default.SelectionDto));
 
             using var process = Process.Start(new ProcessStartInfo
             {
@@ -253,7 +282,9 @@ public sealed class Backend(string exePath)
                 return result;
 
             return new Result(500,
-                $"elevated backend exited without a valid result (exit code {process.ExitCode}); refresh before retrying",
+                $"elevated backend {action} failed: exit code {process.ExitCode}, " +
+                (File.Exists(res) ? "invalid result file" : "missing result file") +
+                $"\nselection: {sel}\nresult: {res}",
                 default);
         }
         catch (Win32Exception ex) when (ex.NativeErrorCode == ErrorCancelled)
@@ -269,12 +300,6 @@ public sealed class Backend(string exePath)
 
 public static class ProtocolData
 {
-    private static readonly JsonSerializerOptions Json = new()
-    {
-        PropertyNameCaseInsensitive = true,
-        NumberHandling = JsonNumberHandling.AllowReadingFromString
-    };
-
     internal static Result? ReadResult(string line)
     {
         try
@@ -302,7 +327,7 @@ public static class ProtocolData
 
     public static List<InstallInfo> InstallsFrom(JsonElement data)
     {
-        return Deserialize<List<InstallDto>>(data, "genshins")?
+        return From(data, "genshins", ProtocolJson.Default.ListInstallDto)?
             .Where(g => g.Root is not null)
             .Select(g => new InstallInfo(g.Root!))
             .ToList() ?? [];
@@ -310,12 +335,12 @@ public static class ProtocolData
 
     public static Failure[] FailedFrom(JsonElement data)
     {
-        return Deserialize<Failure[]>(data, "failed") ?? [];
+        return From(data, "failed", ProtocolJson.Default.FailureArray) ?? [];
     }
 
     public static List<RuleGroup> RuleGroups(JsonElement data)
     {
-        return Deserialize<List<RuleDto>>(data, "rules")?
+        return From(data, "rules", ProtocolJson.Default.ListRuleDto)?
             .Select(r => new RuleGroup
             {
                 Id = r.Id ?? "",
@@ -331,10 +356,10 @@ public static class ProtocolData
 
     public static DeleteOutcome? DeleteFrom(JsonElement data)
     {
-        return Deserialize<DeleteOutcome>(data);
+        return From(data, null, ProtocolJson.Default.DeleteOutcome);
     }
 
-    private static T? Deserialize<T>(JsonElement data, string? property = null) where T : class
+    private static T? From<T>(JsonElement data, string? property, JsonTypeInfo<T> type) where T : class
     {
         if (property is not null &&
             (data.ValueKind != JsonValueKind.Object || !data.TryGetProperty(property, out data)))
@@ -343,7 +368,7 @@ public static class ProtocolData
 
         try
         {
-            return data.Deserialize<T>(Json);
+            return data.Deserialize(type);
         }
         catch (JsonException)
         {
@@ -351,16 +376,31 @@ public static class ProtocolData
         }
     }
 
-    private sealed record InstallDto(string? Root);
+    internal sealed record InstallDto(string? Root);
 
-    private sealed record TargetDto(string? Path, long? SizeBytes);
+    internal sealed record TargetDto(string? Path, long? SizeBytes);
 
-    private sealed record RuleDto(string? Id, string[]? Params, List<TargetDto>? Targets);
+    internal sealed record RuleDto(string? Id, string[]? Params, List<TargetDto>? Targets);
 
     public sealed record Failure(string? Path, string Reason);
 
     public sealed record DeleteOutcome(long DoneItems, long FreedBytes, Failure[] Failed);
 }
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(SettingsDto))]
+[JsonSerializable(typeof(SelectionDto))]
+[JsonSerializable(typeof(List<ProtocolData.InstallDto>))]
+[JsonSerializable(typeof(List<ProtocolData.RuleDto>))]
+[JsonSerializable(typeof(ProtocolData.Failure[]))]
+[JsonSerializable(typeof(ProtocolData.DeleteOutcome))]
+internal sealed partial class ProtocolJson : JsonSerializerContext
+{
+}
+
+internal sealed record SettingsDto(string Language, bool DisclaimerAccepted);
+
+internal sealed record SelectionDto(IEnumerable<string>? Keep);
 
 public sealed record InstallInfo(string Root);
 

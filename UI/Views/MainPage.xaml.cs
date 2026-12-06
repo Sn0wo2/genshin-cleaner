@@ -2,6 +2,7 @@ using Windows.Storage.Pickers;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using WinRT.Interop;
 
 namespace UI;
@@ -22,6 +23,8 @@ public sealed partial class MainPage : Page
         LanguageSelect.ItemsSource = L.Languages;
         LanguageSelect.SelectedValue = L.CurrentLocale;
 
+        Loaded += OnPageLoaded;
+
         L.LanguageChanged += (_, _) =>
         {
             if (ScanStatus.Visibility == Visibility.Visible) ScanStatus.Text = L.Text("scan.noneBody");
@@ -29,6 +32,71 @@ public sealed partial class MainPage : Page
             if (_emptyActionKey is not null) EmptyButton.Content = L.Text(_emptyActionKey);
             UpdateSummary();
         };
+    }
+
+    private async void OnPageLoaded(object sender, RoutedEventArgs e)
+    {
+        if (L.DisclaimerAccepted) return;
+
+        await ShowDisclaimerAsync(countdown: true);
+    }
+
+    private async void OnAboutClick(object sender, RoutedEventArgs e)
+    {
+        await ShowDisclaimerAsync(countdown: false);
+    }
+
+    private async Task ShowDisclaimerAsync(bool countdown)
+    {
+        var hint = new TextBlock
+        {
+            Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+            TextWrapping = TextWrapping.Wrap
+        };
+
+        var dialog = new ContentDialog
+        {
+            Title = L.Text(countdown ? "disclaimer.title" : "about.title"),
+            Content = new ScrollViewer
+            {
+                MaxHeight = 480,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Content = new StackPanel
+                {
+                    Spacing = 12,
+                    Children = { Markdown.Build(L.Text("disclaimer.body")), hint }
+                }
+            },
+            PrimaryButtonText = L.Text("disclaimer.accept"),
+            IsPrimaryButtonEnabled = !countdown,
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot
+        };
+
+        if (countdown)
+        {
+            var remaining = 5;
+            hint.Text = L.Format("disclaimer.countdown", remaining);
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            timer.Tick += (_, _) =>
+            {
+                remaining--;
+                if (remaining > 0)
+                {
+                    hint.Text = L.Format("disclaimer.countdown", remaining);
+                    return;
+                }
+
+                timer.Stop();
+                dialog.IsPrimaryButtonEnabled = true;
+                hint.Text = "";
+            };
+            timer.Start();
+        }
+
+        await dialog.ShowAsync();
+        L.AcceptDisclaimer();
     }
 
     private void OnLanguageChanged(object sender, SelectionChangedEventArgs e)
@@ -93,7 +161,7 @@ public sealed partial class MainPage : Page
         catch (Exception ex)
         {
             SetBusy(false);
-            await Utils.ShowInfo(XamlRoot, L.Text("scan.failedTitle"), ex.Message);
+            await Utils.ShowInfo(XamlRoot, L.Text("scan.failedTitle"), ex.ToString());
         }
     }
 
@@ -222,7 +290,7 @@ public sealed partial class MainPage : Page
         catch (Exception ex)
         {
             FinishFailedAct(needsRefresh);
-            await Utils.ShowInfo(XamlRoot, L.Text("error.title"), ex.Message);
+            await Utils.ShowInfo(XamlRoot, L.Text("error.title"), ex.ToString());
         }
     }
 
@@ -247,7 +315,7 @@ public sealed partial class MainPage : Page
         catch (Exception ex)
         {
             SetBusy(false);
-            await Utils.ShowInfo(XamlRoot, L.Text("scan.failedTitle"), ex.Message);
+            await Utils.ShowInfo(XamlRoot, L.Text("scan.failedTitle"), ex.ToString());
         }
     }
 
@@ -292,7 +360,7 @@ public sealed partial class MainPage : Page
         catch (Exception ex)
         {
             SetBusy(false);
-            await Utils.ShowInfo(XamlRoot, L.Text("scan.failedTitle"), ex.Message);
+            await Utils.ShowInfo(XamlRoot, L.Text("scan.failedTitle"), ex.ToString());
         }
     }
 

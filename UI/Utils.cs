@@ -38,7 +38,12 @@ internal static class Utils
         return new ContentDialog
             {
                 Title = title,
-                Content = message,
+                Content = new ScrollViewer
+                {
+                    MaxHeight = 420,
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                    Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap }
+                },
                 CloseButtonText = L.Text("dialog.ok"),
                 XamlRoot = root
             }

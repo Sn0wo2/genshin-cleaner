@@ -42,15 +42,22 @@
                     TextWrapping="Wrap" />
             </StackPanel>
 
-            <ComboBox
-                x:Name="LanguageSelect"
+            <StackPanel
                 Grid.Row="0"
                 Grid.Column="1"
-                MinWidth="150"
-                VerticalAlignment="Center"
-                DisplayMemberPath="Name"
-                SelectedValuePath="Locale"
-                SelectionChanged="OnLanguageChanged" />
+                Orientation="Horizontal"
+                Spacing="8"
+                VerticalAlignment="Center">
+                <Button
+                    Content="{Binding [about.open]}"
+                    Click="OnAboutClick" />
+                <ComboBox
+                    x:Name="LanguageSelect"
+                    MinWidth="150"
+                    DisplayMemberPath="Name"
+                    SelectedValuePath="Locale"
+                    SelectionChanged="OnLanguageChanged" />
+            </StackPanel>
 
             <Border
                 Grid.Row="1"
