@@ -87,8 +87,9 @@ func Link(g game.Game, library string, paths []string, prog Progress) (res LinkR
 	}
 
 	sec := st.Game()
+	prevLibrary := sec.Library
 
-	if prev := sec.Library; prev != "" && !strings.EqualFold(filepath.Clean(prev), library) {
+	if prev := prevLibrary; prev != "" && !strings.EqualFold(filepath.Clean(prev), library) {
 		// Switching libraries would orphan links into the old one — including
 		// entries whose game file is still missing and can only be restored
 		// from the previous library.
@@ -195,6 +196,10 @@ func Link(g game.Game, library string, paths []string, prog Progress) (res LinkR
 			if _, statErr := os.Lstat(p); statErr == nil {
 				if _, isNew := added[strings.ToLower(storage.GameRelative(g, p))]; isNew {
 					sec.Links = deleteFold(sec.Links, storage.GameRelative(g, p))
+
+					if len(sec.Links) == 0 && len(res.Linked) == 0 && len(res.Already) == 0 {
+						sec.Library = prevLibrary
+					}
 
 					if serr := st.Save(); serr != nil {
 						errs = errors.Join(errs, serr)
