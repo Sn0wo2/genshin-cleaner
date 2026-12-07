@@ -48,11 +48,15 @@ func CollectRules(g Game) ([]ScanRule, error) {
 	webCaches := filepath.Join(g.Data, "webCaches")
 
 	entries, err := os.ReadDir(webCaches)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
-	}
 
 	var errs error
+
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// The cache scan failed, but the other categories may still scan
+		// fine; keep going and report the error with the results.
+		errs = errors.Join(errs, err)
+		entries = nil
+	}
 
 	scan := func(root string, match func(string) bool) map[string]fs.DirEntry {
 		targets, err := scanFiles(root, match)
@@ -103,9 +107,13 @@ func CollectRules(g Game) ([]ScanRule, error) {
 
 		return rel == "persistent/downloaderror.log" || strings.HasSuffix(rel, ".tmp") || strings.HasSuffix(rel, ".bak")
 	})
-	maps.Copy(logs, scanTopLevel(g.Root, func(rel string) bool {
+	topLogs, err := scanTopLevel(g.Root, func(rel string) bool {
 		return strings.HasSuffix(rel, ".log")
-	}))
+	})
+
+	errs = errors.Join(errs, err)
+
+	maps.Copy(logs, topLogs)
 
 	ugc := scan(filepath.Join(streaming, "AudioAssets", "BeyondUGC"), nil)
 	maps.Copy(ugc, scan(filepath.Join(g.Data, "Persistent", "AudioAssets", "BeyondUGC"), nil))
@@ -160,12 +168,12 @@ func CollectRules(g Game) ([]ScanRule, error) {
 	return slices.DeleteFunc(rules, func(r ScanRule) bool { return len(r.Targets) == 0 }), errs
 }
 
-func scanTopLevel(root string, match func(rel string) bool) map[string]fs.DirEntry {
+func scanTopLevel(root string, match func(rel string) bool) (map[string]fs.DirEntry, error) {
 	targets := make(map[string]fs.DirEntry)
 
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return targets
+		return targets, err
 	}
 
 	for _, entry := range entries {
@@ -176,7 +184,7 @@ func scanTopLevel(root string, match func(rel string) bool) map[string]fs.DirEnt
 		targets[filepath.Join(root, entry.Name())] = entry
 	}
 
-	return targets
+	return targets, nil
 }
 
 func scanFiles(root string, match func(string) bool) (map[string]fs.DirEntry, error) {
