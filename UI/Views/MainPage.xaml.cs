@@ -9,8 +9,17 @@ namespace UI;
 
 public sealed partial class MainPage : Page
 {
+    private enum PreviewMode
+    {
+        Clean,
+        Unlock,
+        Link,
+        Unlink
+    }
+
     private readonly Backend _backend = new(Path.Combine(AppContext.BaseDirectory, "genshin-cleaner-backend.exe"));
     private readonly CleanerState _state = new();
+    private PreviewMode _mode = PreviewMode.Clean;
     private string? _emptyActionKey;
 
     private string? _emptyMsgKey;
@@ -31,6 +40,7 @@ public sealed partial class MainPage : Page
             if (_emptyMsgKey is not null) EmptyMsg.Text = L.Text(_emptyMsgKey);
             if (_emptyActionKey is not null) EmptyButton.Content = L.Text(_emptyActionKey);
             UpdateSummary();
+            SetState();
         };
     }
 
@@ -128,6 +138,7 @@ public sealed partial class MainPage : Page
             }
 
             _state.Selected = null;
+            _mode = PreviewMode.Clean;
             _state.Rules = [];
             Rules.Show(_state);
             UpdateSummary();
@@ -169,6 +180,7 @@ public sealed partial class MainPage : Page
     {
         if (_state.Busy) return;
         _state.Selected = null;
+        _mode = PreviewMode.Clean;
         _state.Rules = [];
         Rules.Show(_state);
         UpdateSummary();
@@ -182,6 +194,19 @@ public sealed partial class MainPage : Page
         _ = RefreshPreview();
     }
 
+    private void OnPreviewModeClick(object sender, RoutedEventArgs e)
+    {
+        if (_state.Busy || _state.Selected is null) return;
+        _mode = _mode switch
+        {
+            PreviewMode.Unlock => PreviewMode.Link,
+            PreviewMode.Link => PreviewMode.Unlink,
+            PreviewMode.Unlink => PreviewMode.Clean,
+            _ => PreviewMode.Unlock
+        };
+        _ = RefreshPreview();
+    }
+
     private async void OnActClick(object sender, RoutedEventArgs e)
     {
         var needsRefresh = false;
@@ -190,6 +215,25 @@ public sealed partial class MainPage : Page
             if (_state is not { Busy: false, Selected: not null } || !_state.HasSelection) return;
 
             var action = (string)((Button)sender).Tag;
+            var allowed = action switch
+            {
+                "stub" => _mode == PreviewMode.Clean,
+                "unstub" => _mode == PreviewMode.Unlock,
+                "delete" => _mode == PreviewMode.Clean,
+                "link" => _mode is PreviewMode.Clean or PreviewMode.Link,
+                "unlink" => _mode == PreviewMode.Unlink,
+                _ => false
+            };
+            if (!allowed) return;
+
+            string? linkDir = null;
+            if (action == "link")
+            {
+                var folder = await PickFolderAsync();
+                if (folder is null) return;
+                linkDir = folder.Path;
+            }
+
             var root = _state.Selected;
             var files = _state.SelectedFiles.Select(f => f.Path).ToList();
             var count = files.Count;
@@ -211,7 +255,7 @@ public sealed partial class MainPage : Page
                         },
                         new TextBlock
                         {
-                            Text = L.Format(action + ".confirmBody", count, bytes),
+                            Text = L.Format(action + ".confirmBody", count, bytes, linkDir ?? ""),
                             TextWrapping = TextWrapping.Wrap,
                             Opacity = 0.8
                         }
@@ -235,7 +279,8 @@ public sealed partial class MainPage : Page
 
             SetBusy(true, action + ".progress");
             needsRefresh = true;
-            var result = await _backend.Act(action, root, files, new Progress<Progress>(p => BusyMsg.Text = p.Msg));
+            var result = await _backend.Act(action, root, files, linkDir,
+                new Progress<Progress>(p => BusyMsg.Text = p.Msg));
             needsRefresh = result.Status is not 201;
 
             if (result.Partial && await new ContentDialog
@@ -249,7 +294,7 @@ public sealed partial class MainPage : Page
                     XamlRoot = XamlRoot
                 }.ShowAsync() == ContentDialogResult.Primary)
             {
-                result = await _backend.ElevatedAct(action, root, files) ?? result;
+                result = await _backend.ElevatedAct(action, root, files, linkDir) ?? result;
             }
 
             if (result.Succeeded)
@@ -278,7 +323,8 @@ public sealed partial class MainPage : Page
                     .Where(g => g.Files.Count > 0)
                     .ToList();
                 Rules.Show(_state);
-                if (_state.Rules.Count == 0) ShowEmpty("review.empty", "review.refresh");
+                if (_state.Rules.Count == 0)
+                    ShowEmpty(EmptyKey, "review.refresh");
                 SetBusy(false);
             }
             else
@@ -322,10 +368,7 @@ public sealed partial class MainPage : Page
     private async Task BrowseAsync()
     {
         if (_state.Busy) return;
-        var picker = new FolderPicker { SuggestedStartLocation = PickerLocationId.ComputerFolder };
-        picker.FileTypeFilter.Add("*");
-        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(App.MainWindow!));
-        var folder = await picker.PickSingleFolderAsync();
+        var folder = await PickFolderAsync();
         if (folder is null) return;
 
         try
@@ -364,11 +407,20 @@ public sealed partial class MainPage : Page
         }
     }
 
+    private async Task<Windows.Storage.StorageFolder?> PickFolderAsync()
+    {
+        var picker = new FolderPicker { SuggestedStartLocation = PickerLocationId.ComputerFolder };
+        picker.FileTypeFilter.Add("*");
+        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(App.MainWindow!));
+        return await picker.PickSingleFolderAsync();
+    }
+
     private void OnGameSelected(object sender, SelectionChangedEventArgs e)
     {
         var root = (GameSelect.SelectedItem as InstallInfo)?.Root;
         if (root == _state.Selected) return;
         _state.Selected = root;
+        _mode = PreviewMode.Clean;
         if (root is not null && !_state.Busy) _ = RefreshPreview();
     }
 
@@ -381,13 +433,17 @@ public sealed partial class MainPage : Page
         UpdateSummary();
         SetBusy(true, "review.loading");
 
-        var result = await _backend.DryRun(_state.Selected, new Progress<Progress>(p => BusyMsg.Text = p.Msg));
+        var result = _mode == PreviewMode.Unlink
+            ? await _backend.Linked(_state.Selected, new Progress<Progress>(p => BusyMsg.Text = p.Msg))
+            : await _backend.DryRun(_state.Selected, new Progress<Progress>(p => BusyMsg.Text = p.Msg),
+                stubs: _mode == PreviewMode.Unlock);
 
-        if (result.Ok)
+        if (result.Succeeded)
         {
             _state.Rules = ProtocolData.RuleGroups(result.Data);
             Rules.Show(_state);
-            if (_state.Rules.Count == 0) ShowEmpty("review.empty", "review.refresh");
+            if (_state.Rules.Count == 0)
+                ShowEmpty(EmptyKey, "review.refresh");
         }
         else
         {
@@ -395,7 +451,16 @@ public sealed partial class MainPage : Page
         }
 
         SetBusy(false);
+        SetState();
     }
+
+    private string EmptyKey => _mode switch
+    {
+        PreviewMode.Unlock => "unstub.empty",
+        PreviewMode.Link => "link.empty",
+        PreviewMode.Unlink => "unlink.empty",
+        _ => "review.empty"
+    };
 
     private void SetBusy(bool busy, string? msgKey = null)
     {
@@ -421,6 +486,46 @@ public sealed partial class MainPage : Page
         BusyPanel.Visibility = _state.Busy ? Visibility.Visible : Visibility.Collapsed;
         ReviewPanel.Visibility = !_state.Busy && _state.Rules.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         BackButton.Visibility = ReviewPanel.Visibility;
+
+        ReviewTitle.Text = L.Text(_mode switch
+        {
+            PreviewMode.Unlock => "unstub.previewTitle",
+            PreviewMode.Link => "link.previewTitle",
+            PreviewMode.Unlink => "unlink.previewTitle",
+            _ => "review.title"
+        });
+        ReviewSubtitle.Text = L.Text(_mode switch
+        {
+            PreviewMode.Unlock => "unstub.previewSubtitle",
+            PreviewMode.Link => "link.previewSubtitle",
+            PreviewMode.Unlink => "unlink.previewSubtitle",
+            _ => "review.subtitle"
+        });
+
+        PreviewModeButton.Content = L.Text(_mode switch
+        {
+            PreviewMode.Clean => "unstub.previewTitle",
+            PreviewMode.Unlock => "link.previewTitle",
+            PreviewMode.Link => "unlink.previewTitle",
+            _ => "review.previewAction"
+        });
+        PreviewModeButton.Visibility = !_state.Busy && _state.Selected is not null ? Visibility.Visible : Visibility.Collapsed;
+
+        var unlock = _mode == PreviewMode.Unlock;
+        LockButtonText.Text = L.Text(unlock ? "review.unstub" : "review.stub");
+        LockButton.Tag = unlock ? "unstub" : "stub";
+        LockButton.Visibility = _mode is PreviewMode.Clean or PreviewMode.Unlock
+            ? ReviewPanel.Visibility
+            : Visibility.Collapsed;
+        DeleteButton.Visibility = _mode == PreviewMode.Clean ? ReviewPanel.Visibility : Visibility.Collapsed;
+
+        var unlink = _mode == PreviewMode.Unlink;
+        LinkButtonText.Text = L.Text(unlink ? "review.unlink" : "review.link");
+        LinkButton.Tag = unlink ? "unlink" : "link";
+        LinkButton.Visibility = _mode is PreviewMode.Clean or PreviewMode.Link or PreviewMode.Unlink
+            ? ReviewPanel.Visibility
+            : Visibility.Collapsed;
+
         EmptyPanel.Visibility = !_state.Busy && _state.Installs.Count > 0 && _state.Rules.Count == 0
             ? Visibility.Visible
             : Visibility.Collapsed;
@@ -453,7 +558,7 @@ public sealed partial class MainPage : Page
                 selected, total,
                 Utils.FormatBytes(_state.SelectedBytes),
                 Utils.FormatBytes(_state.Rules.Sum(r => r.Files.Sum(f => f.Size))));
-        DeleteButton.IsEnabled = StubButton.IsEnabled = UnstubButton.IsEnabled =
+        LockButton.IsEnabled = DeleteButton.IsEnabled = LinkButton.IsEnabled =
             !_state.Busy && selected > 0;
     }
 }

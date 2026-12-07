@@ -176,8 +176,8 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel Spacing="2">
-                    <TextBlock Text="{Binding [review.title]}" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                    <TextBlock Text="{Binding [review.subtitle]}"
+                    <TextBlock x:Name="ReviewTitle" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                    <TextBlock x:Name="ReviewSubtitle"
                                Style="{ThemeResource BodyTextBlockStyle}"
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </StackPanel>
@@ -226,22 +226,16 @@
                         Visibility="Collapsed"
                         Content="{Binding [review.back]}"
                         Click="OnBackClick" />
-                <Button x:Name="UnstubButton"
-                        IsEnabled="False"
-                        Click="OnActClick"
-                        Tag="unstub">
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                        <FontIcon Glyph="&#xE72C;" FontSize="13" />
-                        <TextBlock Text="{Binding [review.unstub]}" />
-                    </StackPanel>
-                </Button>
-                <Button x:Name="StubButton"
+                <Button x:Name="PreviewModeButton"
+                        Visibility="Collapsed"
+                        Click="OnPreviewModeClick" />
+                <Button x:Name="LockButton"
                         IsEnabled="False"
                         Click="OnActClick"
                         Tag="stub">
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <FontIcon Glyph="&#xE72E;" FontSize="13" />
-                        <TextBlock Text="{Binding [review.stub]}" />
+                        <TextBlock x:Name="LockButtonText" Text="{Binding [review.stub]}" />
                     </StackPanel>
                 </Button>
                 <Button x:Name="DeleteButton"
@@ -252,6 +246,15 @@
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <FontIcon Glyph="&#xE74D;" FontSize="13" />
                         <TextBlock Text="{Binding [review.delete]}" />
+                    </StackPanel>
+                </Button>
+                <Button x:Name="LinkButton"
+                        IsEnabled="False"
+                        Click="OnActClick"
+                        Tag="link">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon Glyph="&#xE71B;" FontSize="13" />
+                        <TextBlock x:Name="LinkButtonText" Text="{Binding [review.link]}" />
                     </StackPanel>
                 </Button>
             </StackPanel>
