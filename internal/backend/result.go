@@ -120,8 +120,8 @@ type ListData struct {
 type DryRunData struct {
 	Data
 	Genshin    game.Game  `json:"genshin"`
-	TotalItems int        `json:"totalItems,omitempty"`
-	TotalBytes int64      `json:"totalBytes,omitempty"`
+	TotalItems int        `json:"totalItems"`
+	TotalBytes int64      `json:"totalBytes"`
 	Rules      []Rule     `json:"rules,omitempty"`
 	Failed     *ErrorList `json:"failed,omitempty"`
 }
@@ -129,10 +129,10 @@ type DryRunData struct {
 type DeleteData struct {
 	Data
 	Genshin    game.Game  `json:"genshin"`
-	TotalItems int        `json:"totalItems,omitempty"`
-	TotalBytes int64      `json:"totalBytes,omitempty"`
-	DoneItems  int        `json:"doneItems,omitempty"`
-	FreedBytes int64      `json:"freedBytes,omitempty"`
+	TotalItems int        `json:"totalItems"`
+	TotalBytes int64      `json:"totalBytes"`
+	DoneItems  int        `json:"doneItems"`
+	FreedBytes int64      `json:"freedBytes"`
 	Failed     *ErrorList `json:"failed,omitempty"`
 }
 
