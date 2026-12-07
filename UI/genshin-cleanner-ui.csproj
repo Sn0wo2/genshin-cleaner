@@ -68,7 +68,7 @@
     </Target>
 
     <Target Name="BuildGoBackend" BeforeTargets="BeforeBuild" Condition="'$(DesignTimeBuild)' != 'true' AND '$(DotNetBuildPass)' == ''">
-        <Exec Command="go build -mod=readonly -trimpath -ldflags &quot;-s -w -X github.com/Sn0wo2/genshin-cleaner/stdjson.buildVersion=$(BackendVersion)&quot; -o &quot;$(OutDir)genshin-cleaner-backend.exe&quot; .." EnvironmentVariables="GOOS=windows;GOARCH=$(GoArch);CGO_ENABLED=0"/>
+        <Exec Command="go build -mod=readonly -trimpath -ldflags &quot;-s -w -X github.com/Sn0wo2/genshin-cleaner/internal/backend.buildVersion=$(BackendVersion)&quot; -o &quot;$(OutDir)genshin-cleaner-backend.exe&quot; .." EnvironmentVariables="GOOS=windows;GOARCH=$(GoArch);CGO_ENABLED=0"/>
     </Target>
 
     <Target Name="IncludeBackendInPublish" AfterTargets="ComputeFilesToPublish">
