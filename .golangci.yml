@@ -84,28 +84,46 @@ linters:
 
   exclusions:
     rules:
-      - path: ^main\.go$
+      - path: ^internal/backend/run\.go$
         linters:
           - maintidx
         source: ^func run\(
-      - path: ^main\.go$
+      - path: ^internal/backend/discover\.go$
         linters:
           - gosmopolitan
         text: string literal contains rune in Han script
-      - path: ^main\.go$
+      - path: ^internal/cleaner/sync\.go$
+        linters:
+          - gosmopolitan
+        text: string literal contains rune in Han script
+      - path: ^internal/backend/discover\.go$
         linters:
           - gosec
         text: '^G304:'
         source: 'os.ReadFile\(filepath.Join\(miHoYoDir, entry, "output_log.txt"\)\)'
-      - path: ^genshin[/\\]manifest\.go$
+      - path: ^internal/backend/run\.go$
+        linters:
+          - gosec
+        text: '^G304:'
+      - path: ^internal/cleaner[/\\]manifest\.go$
         linters:
           - gosec
         text: '^(G122|G304|G401|G501|G703):'
-      - path: ^stdjson[/\\]logging\.go$
+      - path: ^internal/cleaner[/\\]sync\.go$
         linters:
-          - errorlint
-        text: type switch on error
-        source: 'switch pe := err.\(type\)'
+          - gosec
+        text: '^(G122|G304|G401|G501|G703):'
+      - path: ^internal/cleaner[/\\]link\.go$
+        linters:
+          - gosec
+        text: '^G304:'
+      - path: ^internal/cleaner[/\\]tracked\.go$
+        linters:
+          - gosec
+        text: '^G304:'
+      - path: ^internal/cleaner[/\\]sync\.go$
+        linters:
+          - nilerr
 
 run:
   concurrency: 4

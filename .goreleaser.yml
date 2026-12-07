@@ -14,7 +14,7 @@ builds:
       - -mod=readonly
       - -trimpath
     ldflags:
-      - -s -w -X github.com/Sn0wo2/genshin-cleaner/stdjson.buildVersion={{.Version}}
+      - -s -w -X github.com/Sn0wo2/genshin-cleaner/internal/backend.buildVersion={{.Version}}
     hooks:
       post:
         - '{{ if eq .Arch "amd64" }}node UI/pack.js x64 --version "{{ .Version }}" --output "dist/Installer/genshin-cleaner-{{ .Version }}-x64.msi" --portable "dist/Portable/genshin-cleaner-{{ .Version }}-portable-x64.zip"{{ end }}'
