@@ -334,9 +334,9 @@ func scanRules(g game.Game, sel *game.Selection, action string) ([]Rule, int, in
 		out, count = appendMissingLinks(sel, linked, out, count)
 	}
 
-	// The unified lock index tracks stubbed files across game version
-	// upgrades; merge the ones the category scan no longer enumerates so
-	// every recorded lock stays unlockable.
+	// Dedicated backups and locked zero-byte files keep stubs visible across
+	// game version upgrades; merge the ones the category scan no longer
+	// enumerates so every stub stays unlockable.
 	if action == actionStubs || action == actionUnstub {
 		var serr error
 

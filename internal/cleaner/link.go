@@ -558,47 +558,6 @@ func LinkedPaths(g game.Game) (map[string]string, error) {
 	return out, nil
 }
 
-// StubbedPaths returns the recorded stubbed files (locked zero-byte copies)
-// across all version sections, absolute with original case, keeping only
-// paths that still exist on disk.
-func StubbedPaths(g game.Game) ([]string, error) {
-	st, err := storage.LoadLock(g)
-	if err != nil {
-		return nil, err
-	}
-
-	seen := make(map[string]struct{})
-
-	var out []string
-
-	for _, sec := range st.All() {
-		if sec == nil {
-			continue
-		}
-
-		for _, rel := range sec.Stubbed {
-			p := filepath.Join(g.Root, filepath.FromSlash(rel))
-			key := strings.ToLower(filepath.Clean(p))
-
-			if _, ok := seen[key]; ok {
-				continue
-			}
-
-			if info, err := os.Lstat(p); err != nil || info.Size() != 0 {
-				continue // gone or already restored: the record is stale
-			}
-
-			seen[key] = struct{}{}
-
-			out = append(out, p)
-		}
-	}
-
-	slices.Sort(out)
-
-	return out, nil
-}
-
 func linkedTo(p, libPath string) bool {
 	fi, err := os.Lstat(p)
 	if err != nil || fi.Mode()&fs.ModeSymlink == 0 {
