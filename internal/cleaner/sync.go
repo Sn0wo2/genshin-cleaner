@@ -233,15 +233,6 @@ func SyncManifests(g game.Game, stubPaths []string) (SyncResult, error) {
 		res.Entries += entries
 	}
 
-	// Index the manifests we actually rewrote, so the unified state always
-	// reflects which version files were patched — even if other manifests
-	// failed and the sync aborted.
-	if len(res.Manifests) > 0 {
-		if serr := recordManifests(g, res.Manifests); serr != nil {
-			errs = errors.Join(errs, serr)
-		}
-	}
-
 	if syncFailed {
 		return res, errs
 	}
