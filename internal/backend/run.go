@@ -1,8 +1,10 @@
 package backend
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/Sn0wo2/genshin-cleaner/internal/cleaner"
 	"github.com/Sn0wo2/genshin-cleaner/internal/game"
@@ -80,7 +84,23 @@ func NewCommand() *cobra.Command {
 
 			defer func() { _ = file.Close() }()
 
-			input = file
+			data, err := io.ReadAll(file)
+			if err != nil {
+				return err
+			}
+
+			if len(data) == 0 {
+				return errors.New("request file is empty")
+			}
+
+			// The channel splitter trims the trailing delimiter byte, so a
+			// request file without a final newline would lose the last byte
+			// of its JSON.
+			if data[len(data)-1] != '\n' {
+				data = append(data, '\n')
+			}
+
+			input = bytes.NewReader(data)
 		}
 
 		resultPath, err := cmd.Flags().GetString("result")
@@ -116,25 +136,15 @@ func Serve(input io.Reader, output io.Writer) error {
 		_ = logger.Close()
 	}()
 
-	done := make(chan struct{})
+	gate := newGate()
 
-	var once sync.Once
+	srv := jrpc2.NewServer(handler.Map{"run": handler.New(safeRun)}, &jrpc2.ServerOptions{Concurrency: 1})
+	srv.Start(channel.Line(gatedReader{Reader: input, gate: gate}, gatedWriter{Writer: output, gate: gate}))
 
-	release := func() { once.Do(func() { close(done) }) }
-	runHandler := func(ctx context.Context, req Request) (Result, error) {
-		defer release()
-
-		return safeRun(ctx, req)
-	}
-
-	srv := jrpc2.NewServer(handler.Map{"run": handler.New(runHandler)}, &jrpc2.ServerOptions{Concurrency: 1})
-	srv.Start(channel.Line(gatedReader{Reader: input, done: done}, nopWriteCloser{Writer: output}))
-
-	err = srv.Wait()
-
-	release()
-
-	return err
+	// The input gate holds back end-of-input until the response to the last
+	// request has been written; an immediate end of input would make the
+	// server stop and drop that response.
+	return srv.Wait()
 }
 
 func safeRun(ctx context.Context, req Request) (res Result, err error) {
@@ -324,10 +334,23 @@ func scanRules(g game.Game, sel *game.Selection, action string) ([]Rule, int, in
 		out, count = appendMissingLinks(sel, linked, out, count)
 	}
 
+	// The unified lock index tracks stubbed files across game version
+	// upgrades; merge the ones the category scan no longer enumerates so
+	// every recorded lock stays unlockable.
+	if action == actionStubs || action == actionUnstub {
+		var serr error
+
+		out, count, serr = appendRecordedStubs(sel, g, out, count)
+		failed = errors.Join(failed, serr)
+	}
+
 	return out, count, total, failed
 }
 
-func appendMissingLinks(sel *game.Selection, linked map[string]struct{}, out []Rule, count int) ([]Rule, int) {
+// appendMissingLinks synthesizes rules for recorded links the file scan did
+// not cover: files gone (restore sources after a crash) or outside the
+// scanned categories. Values keep the recorded original case.
+func appendMissingLinks(sel *game.Selection, linked map[string]string, out []Rule, count int) ([]Rule, int) {
 	covered := make(map[string]struct{}, count)
 
 	for _, r := range out {
@@ -338,9 +361,9 @@ func appendMissingLinks(sel *game.Selection, linked map[string]struct{}, out []R
 
 	var missing []string
 
-	for key := range linked {
+	for key, path := range linked {
 		if _, ok := covered[key]; !ok {
-			missing = append(missing, key)
+			missing = append(missing, path)
 		}
 	}
 
@@ -370,8 +393,68 @@ func appendMissingLinks(sel *game.Selection, linked map[string]struct{}, out []R
 	return out, count
 }
 
+// appendRecordedStubs merges recorded locked files into the stub and unstub
+// scans: locked files from earlier game versions stay visible and
+// unlockable even when the category scan no longer enumerates them.
+func appendRecordedStubs(sel *game.Selection, g game.Game, out []Rule, count int) ([]Rule, int, error) {
+	stubbed, err := cleaner.StubbedPaths(g)
+	if err != nil {
+		return out, count, err
+	}
+
+	if len(stubbed) == 0 {
+		return out, count, nil
+	}
+
+	covered := make(map[string]struct{}, count)
+
+	for _, r := range out {
+		for _, t := range r.Targets {
+			covered[strings.ToLower(filepath.Clean(t.Path))] = struct{}{}
+		}
+	}
+
+	var missing []string
+
+	for _, p := range stubbed {
+		if _, ok := covered[strings.ToLower(filepath.Clean(p))]; !ok {
+			missing = append(missing, p)
+		}
+	}
+
+	if len(missing) == 0 {
+		return out, count, nil
+	}
+
+	out = append(out, Rule{Id: "stubbedIndex", Targets: make([]Target, 0, len(missing))})
+	rule := &out[len(out)-1]
+
+	for _, p := range missing {
+		if sel != nil {
+			if sel.Keep != nil && !containsFold(*sel.Keep, p) {
+				continue
+			}
+
+			if sel.Drop != nil && containsFold(*sel.Drop, p) {
+				continue
+			}
+		}
+
+		rule.Targets = append(rule.Targets, Target{Path: p})
+		count++
+	}
+
+	return out, count, nil
+}
+
 func containsFold(values []string, p string) bool {
 	return slices.ContainsFunc(values, func(v string) bool { return strings.EqualFold(v, p) })
+}
+
+// progressReporter streams mutation progress to stderr as JSON lines; the
+// UI parses "@progress" lines and drives its progress bar.
+type progressReporter struct {
+	last time.Time
 }
 
 func mutate(g game.Game, req Request, rules []Rule, tracked map[string]struct{}) (int, int64, int, error) {
@@ -385,12 +468,41 @@ func mutate(g game.Game, req Request, rules []Rule, tracked map[string]struct{})
 		failed         error
 	)
 
+	var filesTotal int
+
+	var bytesTotal int64
+
+	for _, r := range rules {
+		for _, t := range r.Targets {
+			filesTotal++
+
+			if t.SizeBytes != nil {
+				bytesTotal += *t.SizeBytes
+			}
+		}
+	}
+
+	reporter := &progressReporter{}
+
 	for _, r := range rules {
 		for _, t := range r.Targets {
 			if t.SizeBytes == nil {
-				if req.Action == actionUnlink {
+				// Missing recorded links have no size; unlink still needs
+				// them so the library copy can be moved back. Recorded stubs
+				// from earlier versions have no size either, but unlock like
+				// any other stub.
+				switch req.Action {
+				case actionUnlink:
 					handled = append(handled, t.Path)
 					done++
+				case actionUnstub:
+					if err := cleaner.Unstub(g, t.Path); err != nil {
+						failed = errors.Join(failed, &PathError{Path: t.Path, Reason: err.Error()})
+					} else {
+						handled = append(handled, t.Path)
+						done++
+						reporter.force(done, filesTotal, freed, bytesTotal)
+					}
 				}
 
 				continue
@@ -402,11 +514,11 @@ func mutate(g game.Game, req Request, rules []Rule, tracked map[string]struct{})
 
 			switch req.Action {
 			case actionStub:
-				if err = cleaner.Stub(t.Path); err == nil {
+				if err = cleaner.Stub(g, t.Path); err == nil {
 					freed += *t.SizeBytes
 				}
 			case actionUnstub:
-				err = cleaner.Unstub(t.Path)
+				err = cleaner.Unstub(g, t.Path)
 			case actionLink:
 				handled = append(handled, t.Path)
 				linkPaths = append(linkPaths, t.Path)
@@ -414,7 +526,7 @@ func mutate(g game.Game, req Request, rules []Rule, tracked map[string]struct{})
 				handled = append(handled, t.Path)
 			default:
 				if isTracked {
-					if err = cleaner.Stub(t.Path); err == nil {
+					if err = cleaner.Stub(g, t.Path); err == nil {
 						freed += *t.SizeBytes
 						stubbedInstead++
 					}
@@ -433,6 +545,7 @@ func mutate(g game.Game, req Request, rules []Rule, tracked map[string]struct{})
 			}
 
 			done++
+			reporter.force(done, filesTotal, freed, bytesTotal)
 
 			if req.Action != actionLink && req.Action != actionUnlink {
 				handled = append(handled, t.Path)
@@ -446,7 +559,7 @@ func mutate(g game.Game, req Request, rules []Rule, tracked map[string]struct{})
 
 	switch req.Action {
 	case actionLink:
-		res, err := cleaner.Link(g, req.LinkDir, linkPaths)
+		res, err := cleaner.Link(g, req.LinkDir, linkPaths, reporter.report)
 		failed = errors.Join(failed, err)
 		done = len(res.Linked) + len(res.Already)
 		freed = res.MovedBytes
@@ -454,11 +567,11 @@ func mutate(g game.Game, req Request, rules []Rule, tracked map[string]struct{})
 		logInfo(fmt.Sprintf("link: moved %d, already linked %d, moved %d bytes",
 			len(res.Linked), len(res.Already), res.MovedBytes))
 	case actionUnlink:
-		unlinked, err := cleaner.Unlink(g, handled)
+		unlinked, err := cleaner.Unlink(g, handled, reporter.report)
 		failed = errors.Join(failed, err)
 		done = len(unlinked)
 
-		logInfo(fmt.Sprintf("unlink: restored %d independent copies", len(unlinked)))
+		logInfo(fmt.Sprintf("unlink: moved back %d independent copies", len(unlinked)))
 	case actionStub, actionUnstub, actionDelete:
 		if req.Action == actionUnstub {
 			changed, err := cleaner.UnstubManifests(g, handled)
@@ -467,6 +580,15 @@ func mutate(g game.Game, req Request, rules []Rule, tracked map[string]struct{})
 			logInfo(fmt.Sprintf("manifests updated: %d", len(changed)))
 
 			break
+		}
+
+		// A previous run may have stubbed files without finishing the
+		// manifest sync, and a rescan cannot see zero-byte files again; the
+		// sync therefore always covers the recorded stubs as well.
+		if recorded, rerr := cleaner.StubbedPaths(g); rerr == nil {
+			stubbed = append(stubbed, recorded...)
+		} else {
+			failed = errors.Join(failed, rerr)
 		}
 
 		if len(stubbed) > 0 {
@@ -479,7 +601,38 @@ func mutate(g game.Game, req Request, rules []Rule, tracked map[string]struct{})
 		}
 	}
 
+	reporter.force(done, filesTotal, freed, bytesTotal)
+
 	return done, freed, stubbedInstead, failed
+}
+
+// progressReporter streams mutation progress to stderr as JSON lines; the UI
+// parses "@progress" lines and drives its progress bar. File-level updates
+// are forced, chunk-level ones throttled by the reporter.
+func (p *progressReporter) force(filesDone, filesTotal int, doneBytes, totalBytes int64) {
+	line, err := json.Marshal(map[string]any{
+		"msg":        "progress",
+		"filesDone":  filesDone,
+		"filesTotal": filesTotal,
+		"bytesDone":  doneBytes,
+		"bytesTotal": totalBytes,
+	})
+	if err != nil {
+		return
+	}
+
+	fmt.Fprintf(os.Stderr, "@progress %s\n", line)
+}
+
+// report throttles chunk-level progress to a few updates per second.
+func (p *progressReporter) report(filesDone, filesTotal int, doneBytes, totalBytes int64) {
+	now := time.Now()
+	if now.Sub(p.last) < 100*time.Millisecond {
+		return
+	}
+
+	p.last = now
+	p.force(filesDone, filesTotal, doneBytes, totalBytes)
 }
 
 func trackedFor(g game.Game, action string) (map[string]struct{}, error) {
@@ -530,22 +683,59 @@ func failed(msg string, data any) Result {
 	return resultWith(StatusResultFailed, msg, data)
 }
 
-type nopWriteCloser struct {
-	io.Writer
+// gate releases end-of-input once the server has produced a response or a
+// handler has finished, whichever comes first. An immediate end of input
+// would make the server close the channel and drop the response still being
+// written; but no handler runs for a parse error, an unknown method or an
+// empty batch, so response output must release the gate for those too.
+type gate struct {
+	once sync.Once
+	done chan struct{}
+	seen atomic.Bool
 }
 
-func (nopWriteCloser) Close() error { return nil }
+func newGate() *gate {
+	return &gate{done: make(chan struct{})}
+}
+
+func (g *gate) release() { g.once.Do(func() { close(g.done) }) }
 
 type gatedReader struct {
 	io.Reader
-	done <-chan struct{}
+	gate *gate
 }
 
 func (r gatedReader) Read(p []byte) (int, error) {
 	n, err := r.Reader.Read(p)
+	if n > 0 {
+		r.gate.seen.Store(true)
+	}
+
+	// A stream that never delivered anything has no answer to wait for, and
+	// holding end of input back would deadlock the server.
 	if errors.Is(err, io.EOF) {
-		<-r.done
+		if !r.gate.seen.Load() {
+			return n, err
+		}
+
+		<-r.gate.done
 	}
 
 	return n, err
 }
+
+type gatedWriter struct {
+	io.Writer
+	gate *gate
+}
+
+func (w gatedWriter) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	if n > 0 {
+		w.gate.release()
+	}
+
+	return n, err
+}
+
+func (gatedWriter) Close() error { return nil }
