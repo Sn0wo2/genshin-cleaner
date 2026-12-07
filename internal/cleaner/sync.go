@@ -42,34 +42,18 @@ type SyncResult struct {
 }
 
 type stubIndex struct {
-	names map[string]struct{}
-	tails map[string]struct{}
 	exact map[string]struct{}
 }
 
 func newStubIndex() *stubIndex {
 	return &stubIndex{
-		names: make(map[string]struct{}, 1024),
-		tails: make(map[string]struct{}, 1024),
 		exact: make(map[string]struct{}, 1024),
 	}
 }
 
 func (idx *stubIndex) add(value string) {
 	clean := filepath.Clean(value)
-	slash := strings.ToLower(filepath.ToSlash(clean))
-	idx.exact[slash] = struct{}{}
-
-	parts := strings.Split(slash, "/")
-	if len(parts) == 0 {
-		return
-	}
-
-	idx.names[parts[len(parts)-1]] = struct{}{}
-
-	if len(parts) >= 2 {
-		idx.tails[parts[len(parts)-2]+"/"+parts[len(parts)-1]] = struct{}{}
-	}
+	idx.exact[strings.ToLower(filepath.ToSlash(clean))] = struct{}{}
 }
 
 func (idx *stubIndex) match(remoteName string) bool {
@@ -78,24 +62,43 @@ func (idx *stubIndex) match(remoteName string) bool {
 		return false
 	}
 
-	if _, ok := idx.names[path.Base(name)]; ok {
-		return true
-	}
-
-	parts := strings.Split(name, "/")
-	if len(parts) >= 2 {
-		if _, ok := idx.tails[parts[len(parts)-2]+"/"+parts[len(parts)-1]]; ok {
-			return true
-		}
-	}
-
+	// A full-path hit identifies the record unambiguously.
 	for exact := range idx.exact {
 		if strings.HasSuffix(exact, "/"+name) {
 			return true
 		}
 	}
 
-	return false
+	// Shorter keys (bare name or dir/name) match only when they point at
+	// exactly one recorded path: two stubbed files with the same name in
+	// different directories must not rewrite each other's records.
+	base := path.Base(name)
+
+	parts := strings.Split(name, "/")
+
+	tail := ""
+	if len(parts) >= 2 {
+		tail = parts[len(parts)-2] + "/" + parts[len(parts)-1]
+	}
+
+	hits := 0
+
+	for exact := range idx.exact {
+		eParts := strings.Split(exact, "/")
+		if eParts[len(eParts)-1] != base {
+			continue
+		}
+
+		if tail != "" && (len(eParts) < 2 || eParts[len(eParts)-2]+"/"+eParts[len(eParts)-1] != tail) {
+			continue
+		}
+
+		hits++
+	}
+
+	// One recorded path under the shorter key: match. Several: ambiguous —
+	// rewriting the wrong record would corrupt a healthy manifest entry.
+	return hits == 1
 }
 
 func collectStubIndex(g game.Game, paths []string) *stubIndex {
@@ -153,7 +156,7 @@ func rewritePersistManifest(data []byte, idx *stubIndex) ([]byte, int) {
 			line = manifestHashRe.ReplaceAll(line, []byte(`${1}`+EmptyFileHash+`${2}`))
 
 			if !bytes.Contains(line, []byte(`"hash"`)) {
-				body := bytes.TrimRight(line, "\r\n")
+				body := bytes.TrimRight(line, " \t\r\n")
 
 				ending := line[len(body):]
 				if len(body) > 0 && body[len(body)-1] == '}' {
@@ -202,6 +205,7 @@ func SyncManifests(g game.Game, stubPaths []string) (SyncResult, error) {
 		data, rerr := os.ReadFile(p)
 		if rerr != nil {
 			errs = errors.Join(errs, rerr)
+			syncFailed = true
 
 			continue
 		}
@@ -227,6 +231,15 @@ func SyncManifests(g game.Game, stubPaths []string) (SyncResult, error) {
 
 		res.Manifests = append(res.Manifests, p)
 		res.Entries += entries
+	}
+
+	// Index the manifests we actually rewrote, so the unified state always
+	// reflects which version files were patched — even if other manifests
+	// failed and the sync aborted.
+	if len(res.Manifests) > 0 {
+		if serr := recordManifests(g, res.Manifests); serr != nil {
+			errs = errors.Join(errs, serr)
+		}
 	}
 
 	if syncFailed {
