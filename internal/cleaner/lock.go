@@ -2,7 +2,9 @@ package cleaner
 
 import (
 	"errors"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -11,79 +13,176 @@ import (
 	"github.com/Sn0wo2/genshin-cleaner/internal/win"
 )
 
-// Stub truncates the file to zero bytes and locks it. The unified state
-// records the stub before the file is touched, so a crash can never leave a
-// stub that no later version's unlock can find.
+// Stub truncates the file to zero bytes and locks it. The file itself and its
+// dedicated manifest backup carry the state needed to undo the stub.
 func Stub(g game.Game, path string) error {
-	st, err := storage.LoadLock(g)
-	if err != nil {
-		return err
-	}
+	_ = g
 
-	rel := storage.GameRelative(g, path)
-	sec := st.Game()
-
-	added := false
-
-	if !containsFold(sec.Stubbed, rel) {
-		sec.Stubbed = append(sec.Stubbed, rel)
-		added = true
-
-		if err := st.Save(); err != nil {
-			return err
-		}
-	}
-
-	if err := stubFile(path); err != nil {
-		if added {
-			if info, serr := os.Lstat(path); serr == nil && info.Size() > 0 {
-				// The file is untouched, so the record this call added has
-				// no recovery value. A truncated file keeps the record: it
-				// is the only way a later unlock finds the stub.
-				sec.Stubbed = deleteFold(sec.Stubbed, rel)
-
-				if serr := st.Save(); serr != nil {
-					err = errors.Join(err, serr)
-				}
-			}
-		}
-
-		return err
-	}
-
-	return nil
+	return stubFile(path)
 }
 
-// Unstub clears the read-only attribute and normalizes the DACL, then drops
-// the stub record from every version section that mentions the file. The
-// game or its launcher restores the content afterwards.
+// Unstub clears the read-only attribute and normalizes the DACL. The game or
+// its launcher restores the content afterwards.
 func Unstub(g game.Game, path string) error {
-	if err := unstubFile(path); err != nil {
-		return err
-	}
+	_ = g
 
-	st, err := storage.LoadLock(g)
+	return unstubFile(path)
+}
+
+// StubbedPaths returns zero-byte files whose original entries are present in
+// the dedicated manifest backups or whose read-only attribute marks them as
+// locked, absolute with the on-disk case, keeping only paths that still exist.
+func StubbedPaths(g game.Game) ([]string, error) {
+	candidates, err := backupStubCandidates(g)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	rel := storage.GameRelative(g, path)
-	changed := false
+	found := make(map[string]string, len(candidates))
 
-	for _, sec := range st.All() {
-		if sec == nil || !containsFold(sec.Stubbed, rel) {
+	add := func(p string, info fs.FileInfo) {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() != 0 {
+			return
+		}
+
+		found[strings.ToLower(filepath.Clean(p))] = filepath.Clean(p)
+	}
+
+	for _, p := range candidates {
+		info, err := os.Lstat(p)
+		if err != nil {
 			continue
 		}
 
-		sec.Stubbed = deleteFold(sec.Stubbed, rel)
-		changed = true
+		add(p, info)
 	}
 
-	if changed {
-		return st.Save()
+	backupRoot := filepath.Clean(storage.BackupRoot(g))
+
+	err = filepath.WalkDir(g.Root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+
+			return err
+		}
+
+		p = filepath.Clean(p)
+
+		if d.IsDir() {
+			if strings.EqualFold(p, backupRoot) {
+				return filepath.SkipDir
+			}
+
+			return nil
+		}
+
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+
+		info, ierr := d.Info()
+		if ierr != nil {
+			return ierr
+		}
+
+		key := strings.ToLower(p)
+		if _, ok := found[key]; ok {
+			found[key] = p
+		}
+
+		if info.Mode().Perm()&0o200 == 0 {
+			add(p, info)
+		}
+
+		return nil
+	})
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
 	}
 
-	return nil
+	out := make([]string, 0, len(found))
+	for _, p := range found {
+		out = append(out, p)
+	}
+
+	slices.Sort(out)
+
+	return out, nil
+}
+
+func backupStubCandidates(g game.Game) ([]string, error) {
+	root := storage.BackupRoot(g)
+
+	entries, err := os.ReadDir(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	bases := manifestBases(g)
+	seen := make(map[string]struct{})
+
+	var out []string
+
+	add := func(name string) {
+		if name == "" {
+			return
+		}
+
+		for _, base := range bases {
+			p := filepath.Join(base, filepath.FromSlash(name))
+
+			key := strings.ToLower(filepath.ToSlash(p))
+			if _, ok := seen[key]; ok {
+				continue
+			}
+
+			seen[key] = struct{}{}
+
+			out = append(out, p)
+		}
+	}
+
+	for _, ver := range entries {
+		if !ver.IsDir() {
+			continue
+		}
+
+		err := filepath.WalkDir(filepath.Join(root, ver.Name()), func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				if errors.Is(err, fs.ErrNotExist) {
+					return nil
+				}
+
+				return err
+			}
+
+			if d.IsDir() || isBackupStateFile(d.Name()) {
+				return nil
+			}
+
+			backup, rerr := manifestBackupEntries(p)
+			if rerr != nil {
+				return rerr
+			}
+
+			for name := range backup {
+				add(name)
+			}
+
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return out, nil
 }
 
 func stubFile(path string) error {
@@ -133,10 +232,6 @@ func prepareWrite(path string) error {
 	}
 
 	return nil
-}
-
-func containsFold(list []string, v string) bool {
-	return slices.ContainsFunc(list, func(s string) bool { return strings.EqualFold(s, v) })
 }
 
 func deleteFold(list []string, v string) []string {
