@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -170,7 +169,55 @@ func updateBaseHash(g game.Game, path string, data []byte) error {
 func backupManifestFile(g game.Game, path string, data []byte) error {
 	dst := storage.ManifestBackup(g, path)
 
-	if bytes.Contains(data, []byte(EmptyFileMD5)) {
+	saved := make(map[string][]byte)
+
+	if prev, err := os.ReadFile(dst); err == nil {
+		for _, line := range bytes.Split(prev, []byte("\n")) {
+			trimmed := bytes.TrimRight(line, "\r\n")
+
+			var e struct {
+				RemoteName string `json:"remoteName"`
+			}
+
+			if json.Unmarshal(trimmed, &e) == nil && e.RemoteName != "" {
+				saved[strings.ToLower(e.RemoteName)] = trimmed
+			}
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+
+	var originals [][]byte
+
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		trimmed := bytes.TrimRight(line, "\r\n")
+		if len(trimmed) == 0 {
+			continue
+		}
+
+		var e struct {
+			RemoteName string `json:"remoteName"`
+			FileSize   int64  `json:"fileSize"`
+		}
+
+		if json.Unmarshal(trimmed, &e) != nil || e.RemoteName == "" {
+			continue
+		}
+
+		if e.FileSize == 0 {
+			// Already a stub: keep the previously saved original instead of
+			// overwriting it with the zeroed line.
+			if orig, ok := saved[strings.ToLower(e.RemoteName)]; ok {
+				originals = append(originals, orig)
+			}
+
+			continue
+		}
+
+		originals = append(originals, trimmed)
+	}
+
+	if len(originals) == 0 {
 		return nil
 	}
 
@@ -178,13 +225,16 @@ func backupManifestFile(g game.Game, path string, data []byte) error {
 		return err
 	}
 
-	return os.WriteFile(dst, data, 0o600)
+	return os.WriteFile(dst, append(bytes.Join(originals, []byte("\n")), '\n'), 0o600)
 }
 
 func UnstubManifests(g game.Game, paths []string) ([]string, error) {
 	backup := storage.VersionBackup(g)
 	if _, err := os.Stat(backup); err != nil {
-		return nil, fmt.Errorf("no manifest backup for version %s", g.Ver)
+		// No backup for this version: the manifests carry the updater's own
+		// entries (or nothing we wrote), so unlocking the files alone is the
+		// right outcome and the launcher re-downloads by itself.
+		return nil, nil //nolint:nilerr // a missing backup is a no-op, not a failure
 	}
 
 	bases := manifestBases(g)
@@ -288,5 +338,66 @@ func UnstubManifests(g game.Game, paths []string) ([]string, error) {
 		}
 	}
 
+	if len(changed) > 0 {
+		if serr := forgetManifests(g, changed); serr != nil {
+			errs = errors.Join(errs, serr)
+		}
+	}
+
 	return changed, errs
+}
+
+// recordManifests indexes rewritten manifests in the unified state.
+func recordManifests(g game.Game, paths []string) error {
+	st, err := storage.LoadLock(g)
+	if err != nil {
+		return err
+	}
+
+	sec := st.Game()
+	added := false
+
+	for _, p := range paths {
+		rel := storage.GameRelative(g, p)
+		if !containsFold(sec.Manifests, rel) {
+			sec.Manifests = append(sec.Manifests, rel)
+			added = true
+		}
+	}
+
+	if !added {
+		return nil
+	}
+
+	return st.Save()
+}
+
+// forgetManifests drops restored manifests from the unified state.
+func forgetManifests(g game.Game, paths []string) error {
+	st, err := storage.LoadLock(g)
+	if err != nil {
+		return err
+	}
+
+	changed := false
+
+	for _, sec := range st.All() {
+		if sec == nil || len(sec.Manifests) == 0 {
+			continue
+		}
+
+		for _, p := range paths {
+			rel := storage.GameRelative(g, p)
+			if containsFold(sec.Manifests, rel) {
+				sec.Manifests = deleteFold(sec.Manifests, rel)
+				changed = true
+			}
+		}
+	}
+
+	if !changed {
+		return nil
+	}
+
+	return st.Save()
 }
