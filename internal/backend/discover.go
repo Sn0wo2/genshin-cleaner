@@ -3,6 +3,7 @@ package backend
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -76,7 +77,16 @@ func discoverFromLogs(games []game.Game, failed error) ([]game.Game, error) {
 
 	for _, entry := range []string{"原神", "Genshin Impact"} {
 		entryDir, err := os.Stat(filepath.Join(miHoYoDir, entry))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+
 		if err != nil || !entryDir.IsDir() {
+			if err != nil {
+				failed = errors.Join(failed, err)
+				logWarn(err.Error())
+			}
+
 			continue
 		}
 
@@ -112,6 +122,14 @@ func discoverFromDrives(games []game.Game, failed error) ([]game.Game, error) {
 	for letter := 'A'; letter <= 'Z'; letter++ {
 		root := fmt.Sprintf("%c:\\", letter)
 		if _, err := os.Stat(root); err != nil {
+			// A missing drive letter is normal; anything else (a card reader
+			// without media, an access denial) is worth reporting.
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+
+			failed = errors.Join(failed, err)
+
 			continue
 		}
 
