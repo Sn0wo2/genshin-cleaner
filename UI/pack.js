@@ -49,9 +49,6 @@ function main() {
     BACKEND_VERSION = raw
   }
 
-  // The default flavor bundles every runtime (works out of the box); the "-lite"
-  // flavor runs against runtimes installed on the machine (.NET Desktop Runtime +
-  // Windows App SDK Runtime).
   const selfContained = values["self-contained"] !== "false"
   const suffix = selfContained ? "" : "-lite"
   const PUBLISH = path.join(ROOT, "dist", "publish")
@@ -76,8 +73,6 @@ function main() {
     `-p:BackendVersion=${BACKEND_VERSION}`,
     "--self-contained", String(selfContained),
     `-p:WindowsAppSDKSelfContained=${selfContained}`,
-    // ILLink refuses framework-dependent publishing (NETSDK1102), so trimming
-    // only applies to the self-contained flavor.
     `-p:PublishTrimmed=${selfContained}`,
     `-p:PublishDir=${PUBLISH}${path.sep}`,
   ])
