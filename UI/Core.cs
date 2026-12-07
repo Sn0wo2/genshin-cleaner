@@ -52,9 +52,7 @@ public static class L
 
         try
         {
-            using var doc = JsonDocument.Parse(File.ReadAllText(
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "GenshinCleaner", "settings.json")));
+            using var doc = JsonDocument.Parse(File.ReadAllText(SettingsPath()));
             if (doc.RootElement.ValueKind == JsonValueKind.Object)
             {
                 if (doc.RootElement.TryGetProperty("disclaimerAccepted", out var acceptedEl) &&
@@ -119,16 +117,34 @@ public static class L
     {
         try
         {
-            var settingsPath = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "GenshinCleaner", "settings.json");
-            Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!);
-            File.WriteAllText(settingsPath,
+            Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath())!);
+            File.WriteAllText(SettingsPath(),
                 JsonSerializer.Serialize(new SettingsDto(CurrentLocale, DisclaimerAccepted), ProtocolJson.Default.SettingsDto));
         }
         catch
         {
         }
+    }
+
+    // The settings folder follows the kebab-case product name; migrate the
+    // legacy GenshinCleaner folder on first read.
+    private static string SettingsPath()
+    {
+        var appData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var path = Path.Combine(appData, "genshin-cleaner", "settings.json");
+
+        if (!File.Exists(path))
+        {
+            var legacy = Path.Combine(appData, "GenshinCleaner", "settings.json");
+            if (File.Exists(legacy))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.Copy(legacy, path);
+                Directory.Delete(Path.GetDirectoryName(legacy)!, recursive: true);
+            }
+        }
+
+        return path;
     }
 
     private static string? Lookup(string key)
@@ -172,7 +188,8 @@ public sealed class Loc : INotifyPropertyChanged
     }
 }
 
-public sealed record Progress(string Msg);
+public sealed record Progress(string Msg, int FilesDone = 0, int FilesTotal = 0, long BytesDone = 0,
+    long BytesTotal = 0);
 
 public sealed record Result(int Status, string Msg, JsonElement Data)
 {
@@ -188,28 +205,28 @@ public sealed class Backend(string exePath)
 
     public Task<Result> List(string? root = null, IProgress<Progress>? progress = null, CancellationToken ct = default)
     {
-        return Run("list", root, null, null, ct);
+        return Run("list", root, null, null, progress, ct);
     }
 
     public Task<Result> DryRun(string? root, IProgress<Progress>? progress = null, CancellationToken ct = default)
     {
-        return Run("dry", root, null, null, ct);
+        return Run("dry", root, null, null, progress, ct);
     }
 
     internal Task<Result> DryRun(string root, IProgress<Progress> progress, bool stubs)
     {
-        return stubs ? Run("stubs", root, null, null, default) : DryRun(root, progress);
+        return stubs ? Run("stubs", root, null, null, progress, default) : DryRun(root, progress);
     }
 
     internal Task<Result> Linked(string root, IProgress<Progress>? progress = null)
     {
-        return Run("linked", root, null, null, default);
+        return Run("linked", root, null, null, progress, default);
     }
 
     public Task<Result> Act(string action, string root, IEnumerable<string> files, string? linkDir = null,
         IProgress<Progress>? progress = null, CancellationToken ct = default)
     {
-        return Run(action, root, new SelectionDto(files), linkDir, ct);
+        return Run(action, root, new SelectionDto(files), linkDir, progress, ct);
     }
 
     private static string EncodeRequest(string action, string? root, SelectionDto? selection, string? linkDir)
@@ -217,11 +234,13 @@ public sealed class Backend(string exePath)
         var request = new JsonRpcRequestDto("2.0", RequestId, "run",
             new RequestDto(1, action, root, selection, linkDir));
 
-        return JsonSerializer.Serialize(request, ProtocolJson.Default.JsonRpcRequestDto);
+        // The backend reads line-delimited JSON; without the trailing
+        // newline its channel splitter would trim the closing brace.
+        return JsonSerializer.Serialize(request, ProtocolJson.Default.JsonRpcRequestDto) + "\n";
     }
 
     private async Task<Result> Run(string action, string? root, SelectionDto? selection, string? linkDir,
-        CancellationToken ct)
+        IProgress<Progress>? progress, CancellationToken ct)
     {
         DirectoryInfo? temp = null;
         const int stderrLimit = 40;
@@ -239,6 +258,23 @@ public sealed class Backend(string exePath)
                 .WithArguments(new[] { "--request", req, "--result", res })
                 .WithStandardErrorPipe(PipeTarget.ToDelegate(line =>
                 {
+                    // Backend progress lines drive the UI progress bar; they
+                    // never belong in the stderr tail shown on failure.
+                    if (line.StartsWith("@progress ", StringComparison.Ordinal))
+                    {
+                        try
+                        {
+                            var p = JsonSerializer.Deserialize(line["@progress ".Length..],
+                                ProtocolJson.Default.Progress);
+                            if (p is not null) progress?.Report(p);
+                        }
+                        catch
+                        {
+                        }
+
+                        return;
+                    }
+
                     if (stderrTail.Count == stderrLimit) stderrTail.Dequeue();
                     stderrTail.Enqueue(line);
                 }, Encoding.UTF8))
@@ -290,8 +326,10 @@ public sealed class Backend(string exePath)
             if (process is null) return new Result(500, "failed to start elevated backend", default);
             await process.WaitForExitAsync();
 
-            if (File.Exists(res) &&
-                ProtocolData.ReadResult(await File.ReadAllTextAsync(res)) is { Status: >= 200 and < 300 } result)
+            // Any result the backend managed to serialize is authoritative,
+            // including failure statuses; the fallback is only for a missing
+            // or unparseable response file.
+            if (File.Exists(res) && ProtocolData.ReadResult(await File.ReadAllTextAsync(res)) is { } result)
                 return result;
 
             return new Result(500,
@@ -421,6 +459,7 @@ public static class ProtocolData
 [JsonSerializable(typeof(SettingsDto))]
 [JsonSerializable(typeof(SelectionDto))]
 [JsonSerializable(typeof(JsonRpcRequestDto))]
+[JsonSerializable(typeof(Progress))]
 [JsonSerializable(typeof(List<ProtocolData.InstallDto>))]
 [JsonSerializable(typeof(List<ProtocolData.RuleDto>))]
 [JsonSerializable(typeof(ProtocolData.Failure[]))]
