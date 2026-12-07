@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -114,6 +115,21 @@ func isManifestBackup(name string) bool {
 	return strings.Contains(name, ".fufu_orig") || strings.Contains(name, ".backup.")
 }
 
+type manifestEntry struct {
+	RemoteName string `json:"remoteName"`
+	LocalName  string `json:"localName"`
+	FileSize   int64  `json:"fileSize"`
+	MD5        string `json:"md5"`
+	Hash       string `json:"hash"`
+}
+
+func isBackupStateFile(name string) bool {
+	lower := strings.ToLower(name)
+
+	return lower == storage.LockFileName || lower == storage.LegacyLinkFile || lower == "stubs.json" ||
+		strings.HasPrefix(lower, ".lock-") || strings.HasPrefix(lower, ".manifest-")
+}
+
 func writeManifest(path string, data []byte) error {
 	if _, err := os.Stat(path); err == nil {
 		if err := prepareWrite(path); err != nil {
@@ -171,53 +187,59 @@ func backupManifestFile(g game.Game, path string, data []byte) error {
 
 	saved := make(map[string][]byte)
 
-	if prev, err := os.ReadFile(dst); err == nil {
-		for _, line := range bytes.Split(prev, []byte("\n")) {
-			trimmed := bytes.TrimRight(line, "\r\n")
+	var order []string
 
-			var e struct {
-				RemoteName string `json:"remoteName"`
-			}
+	var prev []byte
 
-			if json.Unmarshal(trimmed, &e) == nil && e.RemoteName != "" {
-				saved[strings.ToLower(e.RemoteName)] = trimmed
-			}
-		}
+	if existing, err := os.ReadFile(dst); err == nil {
+		prev = existing
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 
-	var originals [][]byte
+	for _, line := range bytes.Split(prev, []byte("\n")) {
+		trimmed := bytes.TrimRight(line, "\r\n")
+
+		var e manifestEntry
+		if json.Unmarshal(trimmed, &e) != nil || e.RemoteName == "" || e.FileSize <= 0 {
+			continue
+		}
+
+		key := strings.ToLower(e.RemoteName)
+		if _, ok := saved[key]; !ok {
+			order = append(order, key)
+		}
+
+		saved[key] = bytes.Clone(trimmed)
+	}
 
 	for _, line := range bytes.Split(data, []byte("\n")) {
 		trimmed := bytes.TrimRight(line, "\r\n")
-		if len(trimmed) == 0 {
+
+		var e manifestEntry
+		if json.Unmarshal(trimmed, &e) != nil || e.RemoteName == "" || e.FileSize <= 0 {
 			continue
 		}
 
-		var e struct {
-			RemoteName string `json:"remoteName"`
-			FileSize   int64  `json:"fileSize"`
+		key := strings.ToLower(e.RemoteName)
+		if _, ok := saved[key]; !ok {
+			order = append(order, key)
 		}
 
-		if json.Unmarshal(trimmed, &e) != nil || e.RemoteName == "" {
-			continue
-		}
-
-		if e.FileSize == 0 {
-			// Already a stub: keep the previously saved original instead of
-			// overwriting it with the zeroed line.
-			if orig, ok := saved[strings.ToLower(e.RemoteName)]; ok {
-				originals = append(originals, orig)
-			}
-
-			continue
-		}
-
-		originals = append(originals, trimmed)
+		saved[key] = bytes.Clone(trimmed)
 	}
 
-	if len(originals) == 0 {
+	if len(order) == 0 {
+		return nil
+	}
+
+	originals := make([][]byte, 0, len(order))
+	for _, key := range order {
+		originals = append(originals, saved[key])
+	}
+
+	payload := append(bytes.Join(originals, []byte("\n")), '\n')
+	if bytes.Equal(prev, payload) {
 		return nil
 	}
 
@@ -225,16 +247,61 @@ func backupManifestFile(g game.Game, path string, data []byte) error {
 		return err
 	}
 
-	return os.WriteFile(dst, append(bytes.Join(originals, []byte("\n")), '\n'), 0o600)
+	return os.WriteFile(dst, payload, 0o600)
+}
+
+func manifestBackupEntries(path string) (map[string][]byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make(map[string][]byte)
+
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		trimmed := bytes.TrimRight(line, "\r\n")
+
+		var e manifestEntry
+		if json.Unmarshal(trimmed, &e) != nil || e.RemoteName == "" || e.FileSize <= 0 {
+			continue
+		}
+
+		out[strings.ToLower(e.RemoteName)] = bytes.Clone(trimmed)
+	}
+
+	return out, nil
+}
+
+func patchedFromBackup(orig, cur []byte) bool {
+	var original, current map[string]any
+	if json.Unmarshal(orig, &original) != nil || json.Unmarshal(cur, &current) != nil {
+		return false
+	}
+
+	if _, ok := original["fileSize"]; ok {
+		original["fileSize"] = float64(0)
+	}
+
+	if _, ok := original["md5"]; ok {
+		original["md5"] = EmptyFileMD5
+	}
+
+	original["hash"] = EmptyFileHash
+
+	return reflect.DeepEqual(original, current)
 }
 
 func UnstubManifests(g game.Game, paths []string) ([]string, error) {
 	backup := storage.VersionBackup(g)
 	if _, err := os.Stat(backup); err != nil {
-		// No backup for this version: the manifests carry the updater's own
-		// entries (or nothing we wrote), so unlocking the files alone is the
-		// right outcome and the launcher re-downloads by itself.
-		return nil, nil //nolint:nilerr // a missing backup is a no-op, not a failure
+		if errors.Is(err, fs.ErrNotExist) {
+			// No backup for this version: the manifests carry the updater's own
+			// entries (or nothing we wrote), so unlocking the files alone is the
+			// right outcome and the launcher re-downloads by itself.
+			return nil, nil
+		}
+
+		return nil, err
 	}
 
 	bases := manifestBases(g)
@@ -261,28 +328,13 @@ func UnstubManifests(g game.Game, paths []string) ([]string, error) {
 			continue
 		}
 
-		rel := strings.TrimPrefix(path, g.Root)
-
-		bak, err := os.ReadFile(filepath.Join(backup, rel))
-		if err != nil {
-			if !errors.Is(err, fs.ErrNotExist) {
-				errs = errors.Join(errs, err)
-			}
+		bakIdx, berr := manifestBackupEntries(storage.ManifestBackup(g, path))
+		if errors.Is(berr, fs.ErrNotExist) {
+			bakIdx = nil
+		} else if berr != nil {
+			errs = errors.Join(errs, berr)
 
 			continue
-		}
-
-		bakIdx := make(map[string][]byte)
-
-		for _, line := range bytes.Split(bak, []byte("\n")) {
-			var e struct {
-				RemoteName string `json:"remoteName"`
-			}
-
-			trimmed := bytes.TrimRight(line, "\r\n")
-			if json.Unmarshal(trimmed, &e) == nil && e.RemoteName != "" {
-				bakIdx[strings.ToLower(e.RemoteName)] = trimmed
-			}
 		}
 
 		var out bytes.Buffer
@@ -290,32 +342,44 @@ func UnstubManifests(g game.Game, paths []string) ([]string, error) {
 		dirty := false
 
 		for _, line := range bytes.SplitAfter(cur, []byte("\n")) {
-			var e struct {
-				RemoteName string `json:"remoteName"`
-				LocalName  string `json:"localName"`
-				FileSize   int64  `json:"fileSize"`
-			}
+			var e manifestEntry
 
 			trimmed := bytes.TrimRight(line, "\r\n")
-			if json.Unmarshal(trimmed, &e) == nil && e.FileSize == 0 && e.RemoteName != "" &&
-				slices.ContainsFunc(bases, func(base string) bool {
-					return slices.ContainsFunc([]string{e.RemoteName, e.LocalName}, func(name string) bool {
-						_, ok := hit[strings.ToLower(filepath.Join(base, filepath.FromSlash(name)))]
+			if json.Unmarshal(trimmed, &e) != nil || e.RemoteName == "" || e.FileSize != 0 {
+				out.Write(line)
 
-						return name != "" && ok
-					})
-				}) {
-				if orig, ok := bakIdx[strings.ToLower(e.RemoteName)]; ok {
-					out.Write(orig)
-					out.Write(line[len(trimmed):])
-
-					dirty = true
-
-					continue
-				}
+				continue
 			}
 
-			out.Write(line)
+			if !slices.ContainsFunc(bases, func(base string) bool {
+				return slices.ContainsFunc([]string{e.RemoteName, e.LocalName}, func(name string) bool {
+					_, ok := hit[strings.ToLower(filepath.Join(base, filepath.FromSlash(name)))]
+
+					return name != "" && ok
+				})
+			}) {
+				out.Write(line)
+
+				continue
+			}
+
+			orig, ok := bakIdx[strings.ToLower(e.RemoteName)]
+			if !ok {
+				out.Write(line)
+
+				continue
+			}
+
+			if !patchedFromBackup(orig, trimmed) {
+				out.Write(line)
+
+				continue
+			}
+
+			out.Write(orig)
+			out.Write(line[len(trimmed):])
+
+			dirty = true
 		}
 
 		if dirty {
