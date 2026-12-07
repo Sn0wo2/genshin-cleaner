@@ -53,21 +53,18 @@ func LibraryPath(g game.Game, library, p string) string {
 	return filepath.Join(library, filepath.FromSlash(GameRelative(g, p)))
 }
 
-// GameLock is the per-game-version section of the unified lock file (lock.json). All
-// bookkeeping the tool needs to undo its actions lives here: symbolic links
-// into the resource library, files truncated and locked by the stub action,
-// and manifests whose entries were rewritten. Slash-separated paths relative
-// to the game root, original case preserved.
+// GameLock is the per-game-version section of the unified lock file (lock.json).
+// Library and Links hold the link ownership that cannot be inferred safely from
+// the game files. Slash-separated paths relative to the game root, original
+// case preserved.
 type GameLock struct {
-	Library   string   `json:"library,omitempty"`
-	Links     []string `json:"links,omitempty"`
-	Stubbed   []string `json:"stubbed,omitempty"`
-	Manifests []string `json:"manifests,omitempty"`
+	Library string   `json:"library,omitempty"`
+	Links   []string `json:"links,omitempty"`
 }
 
 // Lock is the unified mapping file <root>/genshin-cleaner-backup/lock.json.
-// It is the single index of everything the tool changed in a game directory;
-// payload data (manifest backups) stays in regular files beside it.
+// It records resource-library links; manifest backups stay in regular files
+// beside it.
 type Lock struct {
 	file *lockFile
 	g    game.Game
@@ -80,7 +77,8 @@ type lockFile struct {
 
 // LoadLock reads the lock file for the game. A missing file yields an empty
 // section; a damaged file is an error, never silently dropped. A legacy
-// links.json is migrated into the unified file.
+// links.json is still read when lock.json is absent so existing link ownership
+// is not orphaned.
 func LoadLock(g game.Game) (*Lock, error) {
 	st := &Lock{file: &lockFile{Schema: stateSchema}, g: g}
 
@@ -168,19 +166,15 @@ func (s *Lock) Game() *GameLock {
 	return sec
 }
 
-func (s *Lock) Peek() *GameLock {
-	return s.file.Games[s.g.Ver]
-}
-
 // All returns every version section, for bookkeeping that spans game
 // version upgrades.
 func (s *Lock) All() map[string]*GameLock {
 	return s.file.Games
 }
 
-// Save publishes the lock file atomically and drops the legacy links.json
-// once the unified file exists. An empty file is removed outright: a game
-// directory with nothing recorded carries no state.
+// Save publishes the lock file atomically and drops links.json once its state
+// is safely in lock.json. An empty file is removed outright: a game directory
+// with nothing recorded carries no state.
 func (s *Lock) Save() error {
 	s.prune()
 
@@ -189,8 +183,6 @@ func (s *Lock) Save() error {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-
-		_ = os.Remove(legacyLinkPath(s.g))
 
 		return nil
 	}
@@ -239,7 +231,7 @@ func (s *Lock) Save() error {
 
 func (s *Lock) prune() {
 	for ver, sec := range s.file.Games {
-		if sec == nil || (sec.Library == "" && len(sec.Links) == 0 && len(sec.Stubbed) == 0 && len(sec.Manifests) == 0) {
+		if sec == nil || (sec.Library == "" && len(sec.Links) == 0) {
 			delete(s.file.Games, ver)
 		}
 	}
