@@ -125,7 +125,21 @@ func inspectData(root, dataName string) (Game, error) {
 }
 
 func validVersionName(v string) bool {
-	return v != "." && v != ".." && !strings.ContainsAny(v, `/\`) && !strings.Contains(v, ":")
+	if v == "" || v == "." || v == ".." {
+		return false
+	}
+
+	// The value names the per-version backup directory, so it must stay a
+	// plain Windows-safe component: letters, digits, dot, underscore, dash.
+	for _, r := range v {
+		switch {
+		case r >= '0' && r <= '9', r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r == '.', r == '_', r == '-':
+		default:
+			return false
+		}
+	}
+
+	return true
 }
 
 func bizCompatible(dataName, biz string) bool {
