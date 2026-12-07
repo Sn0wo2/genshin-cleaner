@@ -145,7 +145,7 @@ public sealed partial class MainPage : Page
             ScanStatus.Visibility = Visibility.Collapsed;
             SetBusy(true, "scan.progress");
 
-            var result = await _backend.List(null, new Progress<Progress>(p => BusyMsg.Text = p.Msg));
+            var result = await _backend.List(null, NewUiProgress());
             SetBusy(false);
 
             if (!result.Succeeded)
@@ -280,7 +280,7 @@ public sealed partial class MainPage : Page
             SetBusy(true, action + ".progress");
             needsRefresh = true;
             var result = await _backend.Act(action, root, files, linkDir,
-                new Progress<Progress>(p => BusyMsg.Text = p.Msg));
+                NewUiProgress());
             needsRefresh = result.Status is not 201;
 
             if (result.Partial && await new ContentDialog
@@ -374,7 +374,7 @@ public sealed partial class MainPage : Page
         try
         {
             SetBusy(true, "scan.progress");
-            var result = await _backend.List(folder.Path, new Progress<Progress>(p => BusyMsg.Text = p.Msg));
+            var result = await _backend.List(folder.Path, NewUiProgress());
             SetBusy(false);
 
             if (!result.Succeeded)
@@ -434,8 +434,8 @@ public sealed partial class MainPage : Page
         SetBusy(true, "review.loading");
 
         var result = _mode == PreviewMode.Unlink
-            ? await _backend.Linked(_state.Selected, new Progress<Progress>(p => BusyMsg.Text = p.Msg))
-            : await _backend.DryRun(_state.Selected, new Progress<Progress>(p => BusyMsg.Text = p.Msg),
+            ? await _backend.Linked(_state.Selected, NewUiProgress())
+            : await _backend.DryRun(_state.Selected, NewUiProgress(),
                 stubs: _mode == PreviewMode.Unlock);
 
         if (result.Succeeded)
@@ -462,10 +462,45 @@ public sealed partial class MainPage : Page
         _ => "review.empty"
     };
 
+    private string _busyText = "";
+
+    // The backend reports mutation progress on stderr; the bar is
+    // determinate once the first numbers arrive and stays indeterminate for
+    // plain scans.
+    private IProgress<Progress> NewUiProgress()
+    {
+        return new Progress<Progress>(p =>
+        {
+            if (p.BytesTotal > 0)
+            {
+                BusyBar.IsIndeterminate = false;
+                BusyBar.Value = Math.Clamp((double)p.BytesDone / p.BytesTotal, 0, 1);
+            }
+            else if (p.FilesTotal > 0)
+            {
+                BusyBar.IsIndeterminate = false;
+                BusyBar.Value = Math.Clamp((double)p.FilesDone / p.FilesTotal, 0, 1);
+            }
+
+            var detail = p.FilesTotal > 0 || p.BytesTotal > 0
+                ? $"{p.FilesDone}/{p.FilesTotal} · {Utils.FormatBytes(p.BytesDone)}/{Utils.FormatBytes(p.BytesTotal)}"
+                : "";
+            BusyMsg.Text = detail.Length > 0 ? $"{_busyText}\n{detail}" : _busyText;
+        });
+    }
+
     private void SetBusy(bool busy, string? msgKey = null)
     {
         _state.Busy = busy;
-        if (msgKey is not null) BusyMsg.Text = L.Text(msgKey);
+        if (msgKey is not null)
+        {
+            _busyText = L.Text(msgKey);
+            BusyMsg.Text = _busyText;
+        }
+
+        BusyBar.IsIndeterminate = true;
+        BusyBar.Value = 0;
+
         StartScanButton.IsEnabled = !busy;
         StartBrowseButton.IsEnabled = !busy;
         BrowseButton.IsEnabled = !busy;

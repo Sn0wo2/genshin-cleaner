@@ -138,7 +138,7 @@
                     VerticalAlignment="Center"
                     Spacing="8"
                     Visibility="Collapsed">
-            <ProgressBar IsIndeterminate="True" />
+            <ProgressBar x:Name="BusyBar" IsIndeterminate="True" />
             <TextBlock x:Name="BusyMsg"
                        Text="{Binding [scan.progress]}"
                        Style="{ThemeResource BodyTextBlockStyle}"
