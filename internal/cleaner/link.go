@@ -3,27 +3,29 @@ package cleaner
 import (
 	"bytes"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/Sn0wo2/genshin-cleaner/internal/game"
 	"github.com/Sn0wo2/genshin-cleaner/internal/storage"
 	"github.com/Sn0wo2/genshin-cleaner/internal/win"
 )
 
-type linkState struct {
-	Version string   `json:"version"`
-	Library string   `json:"library"`
-	Links   []string `json:"links"`
-}
+// Progress reports ongoing file operations: completed file count, total file
+// count and cumulative bytes moved. The callback runs on the caller's
+// goroutine and must stay cheap.
+type Progress func(filesDone, filesTotal int, doneBytes, totalBytes int64)
+
+// copyHook receives the cumulative number of bytes copied so far for the
+// current file.
+type copyHook func(copied int64)
 
 type LinkResult struct {
 	Linked     []string
@@ -31,76 +33,38 @@ type LinkResult struct {
 	MovedBytes int64
 }
 
-func loadLinkState(g game.Game) (*linkState, error) {
-	data, err := os.ReadFile(storage.LinkState(g))
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, fs.ErrNotExist
-		}
-
-		return nil, err
-	}
-
-	var st linkState
-	if json.Unmarshal(data, &st) != nil || st.Library == "" || len(st.Links) == 0 {
-		return nil, fmt.Errorf("%s: invalid link state", storage.LinkState(g))
-	}
-
-	return &st, nil
+// linkEntry is one recorded link: its slash-relative path (original case) and
+// the library it points into.
+type linkEntry struct {
+	rel     string
+	library string
 }
 
-func saveLinkState(g game.Game, st *linkState) error {
-	path := storage.LinkState(g)
-	if len(st.Links) == 0 {
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
+// linkIndex loads the unified state and maps lower-cased relative paths to
+// their recorded entry across all version sections, so links and stubs
+// survive game version upgrades.
+func linkIndex(g game.Game) (*storage.Lock, map[string]linkEntry, error) {
+	st, err := storage.LoadLock(g)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	index := make(map[string]linkEntry)
+
+	for _, sec := range st.All() {
+		if sec == nil || sec.Library == "" {
+			continue
 		}
 
-		return nil
+		for _, rel := range sec.Links {
+			index[strings.ToLower(rel)] = linkEntry{rel: rel, library: sec.Library}
+		}
 	}
 
-	slices.Sort(st.Links)
-	st.Links = slices.Compact(st.Links)
-
-	data, err := json.MarshalIndent(st, "", "  ")
-	if err != nil {
-		return err
-	}
-
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".links-*.json")
-	if err != nil {
-		return err
-	}
-
-	tmpName := tmp.Name()
-
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-
-		return err
-	}
-
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-
-		return err
-	}
-
-	if err := os.Rename(tmpName, path); err != nil {
-		_ = os.Remove(tmpName)
-
-		return err
-	}
-
-	return nil
+	return st, index, nil
 }
 
-func Link(g game.Game, library string, paths []string) (res LinkResult, errs error) {
+func Link(g game.Game, library string, paths []string, prog Progress) (res LinkResult, errs error) {
 	if strings.TrimSpace(library) == "" {
 		return res, errors.New("no link library given")
 	}
@@ -117,40 +81,49 @@ func Link(g game.Game, library string, paths []string) (res LinkResult, errs err
 		return res, err
 	}
 
-	state := &linkState{Version: g.Ver, Library: library}
-
-	prev, lerr := loadLinkState(g)
-	if lerr != nil && !errors.Is(lerr, fs.ErrNotExist) {
-		return res, lerr
+	st, err := storage.LoadLock(g)
+	if err != nil {
+		return res, err
 	}
 
-	if prev != nil {
-		if !strings.EqualFold(filepath.Clean(prev.Library), library) {
-			for _, rel := range prev.Links {
-				gamePath := filepath.Join(g.Root, filepath.FromSlash(rel))
-				oldLibPath := filepath.Join(prev.Library, filepath.FromSlash(rel))
+	sec := st.Game()
 
-				if linkedTo(gamePath, oldLibPath) {
-					return res, fmt.Errorf("the library %s is still in use; unlink its files first", prev.Library)
-				}
+	if prev := sec.Library; prev != "" && !strings.EqualFold(filepath.Clean(prev), library) {
+		// Switching libraries would orphan links into the old one — including
+		// entries whose game file is still missing and can only be restored
+		// from the previous library.
+		for _, rel := range sec.Links {
+			gamePath := filepath.Join(g.Root, filepath.FromSlash(rel))
+			oldLibPath := filepath.Join(prev, filepath.FromSlash(rel))
 
-				if _, err := os.Lstat(gamePath); errors.Is(err, fs.ErrNotExist) {
-					if _, serr := os.Stat(oldLibPath); serr == nil || !errors.Is(serr, fs.ErrNotExist) {
-						return res, fmt.Errorf("the library %s is still in use; unlink its files first", prev.Library)
-					}
+			if linkedTo(gamePath, oldLibPath) {
+				return res, fmt.Errorf("the library %s is still in use; unlink its files first", prev)
+			}
+
+			if _, err := os.Lstat(gamePath); errors.Is(err, fs.ErrNotExist) {
+				// The game file is gone. Switching is only safe when the old
+				// library copy is definitively absent; an offline or
+				// unreadable library may still hold the only copy.
+				if _, serr := os.Stat(oldLibPath); serr == nil || !errors.Is(serr, fs.ErrNotExist) {
+					return res, fmt.Errorf("the library %s is still in use; unlink its files first", prev)
 				}
 			}
-		} else {
-			state.Links = prev.Links
 		}
 	}
 
-	recorded := make(map[string]struct{}, len(state.Links))
-	for _, rel := range state.Links {
+	sec.Library = library
+
+	recorded := make(map[string]struct{}, len(sec.Links))
+	added := make(map[string]struct{})
+
+	for _, rel := range sec.Links {
 		recorded[strings.ToLower(rel)] = struct{}{}
 	}
 
-	var planned []string
+	var (
+		planned []string
+		sizes   []int64
+	)
 
 	for _, p := range paths {
 		info, err := os.Stat(p)
@@ -167,18 +140,32 @@ func Link(g game.Game, library string, paths []string) (res LinkResult, errs err
 		rel := storage.GameRelative(g, p)
 		if _, ok := recorded[strings.ToLower(rel)]; !ok {
 			recorded[strings.ToLower(rel)] = struct{}{}
+			added[strings.ToLower(rel)] = struct{}{}
 
-			state.Links = append(state.Links, rel)
+			sec.Links = append(sec.Links, rel)
 		}
 
 		planned = append(planned, p)
+		sizes = append(sizes, info.Size())
 	}
 
-	if err := saveLinkState(g, state); err != nil {
+	// Persist the plan before touching any file: a crash must never leave a
+	// moved file without a record pointing at its library copy.
+	if err := st.Save(); err != nil {
 		return res, err
 	}
 
-	for _, p := range planned {
+	var (
+		doneFiles int
+		doneBytes int64
+		total     int64
+	)
+
+	for _, s := range sizes {
+		total += s
+	}
+
+	for i, p := range planned {
 		info, err := os.Stat(p)
 		if err != nil {
 			errs = errors.Join(errs, fmt.Errorf("%s: %w", p, err))
@@ -186,21 +173,43 @@ func Link(g game.Game, library string, paths []string) (res LinkResult, errs err
 			continue
 		}
 
-		_, already, moved, lerr := linkFile(g, library, p, info.Size())
+		base := doneBytes
+		hook := func(copied int64) {
+			doneBytes = base + copied
+
+			if prog != nil {
+				prog(doneFiles, len(planned), doneBytes, total)
+			}
+		}
+
+		_, already, moved, lerr := linkFile(g, library, p, info.Size(), hook)
 		if lerr != nil {
 			errs = errors.Join(errs, fmt.Errorf("%s: %w", p, lerr))
 
+			// The game file is untouched, so the planned record has no
+			// recovery value and must not turn a conflicting library entry
+			// into a restore source later. When the game file is missing the
+			// record stays: the data may already sit in the library. Only a
+			// record this call added is rolled back; an older record may
+			// already point at a usable library copy.
 			if _, statErr := os.Lstat(p); statErr == nil {
-				state.Links = slices.DeleteFunc(state.Links, func(r string) bool {
-					return strings.EqualFold(r, storage.GameRelative(g, p))
-				})
+				if _, isNew := added[strings.ToLower(storage.GameRelative(g, p))]; isNew {
+					sec.Links = deleteFold(sec.Links, storage.GameRelative(g, p))
 
-				if serr := saveLinkState(g, state); serr != nil {
-					errs = errors.Join(errs, serr)
+					if serr := st.Save(); serr != nil {
+						errs = errors.Join(errs, serr)
+					}
 				}
 			}
 
 			continue
+		}
+
+		doneFiles++
+		doneBytes = base + sizes[i]
+
+		if prog != nil {
+			prog(doneFiles, len(planned), doneBytes, total)
 		}
 
 		if moved > 0 {
@@ -217,7 +226,7 @@ func Link(g game.Game, library string, paths []string) (res LinkResult, errs err
 	return res, errs
 }
 
-func linkFile(g game.Game, library, p string, size int64) (linked, already bool, moved int64, err error) {
+func linkFile(g game.Game, library, p string, size int64, hook copyHook) (linked, already bool, moved int64, err error) {
 	_ = win.ClearReadOnly(p)
 
 	libPath := storage.LibraryPath(g, library, p)
@@ -228,10 +237,14 @@ func linkFile(g game.Game, library, p string, size int64) (linked, already bool,
 			return true, true, 0, nil
 		}
 
+		// A junction inside the library can redirect onto the game
+		// directory; refuse targets that resolve back into the game.
 		if resolved, rerr := filepath.EvalSymlinks(filepath.Dir(libPath)); rerr == nil && insideDir(g.Root, resolved) {
 			return false, false, 0, fmt.Errorf("library path resolves inside the game directory: %s", libPath)
 		}
 
+		// Only an independent regular file in the library may be reused; a
+		// link there would point back at the game copy being removed.
 		if libInfo.Mode()&fs.ModeSymlink != 0 || !libInfo.Mode().IsRegular() {
 			return false, false, 0, fmt.Errorf("library entry is not a regular file: %s", libPath)
 		}
@@ -246,6 +259,8 @@ func linkFile(g game.Game, library, p string, size int64) (linked, already bool,
 			return false, false, 0, gerr
 		}
 
+		// A junction inside the library can resolve onto the game file
+		// itself; reusing it would delete the only copy of the data.
 		if os.SameFile(gameInfo, libInfo) {
 			return false, false, 0, fmt.Errorf("library entry is the game file itself: %s", libPath)
 		}
@@ -268,7 +283,7 @@ func linkFile(g game.Game, library, p string, size int64) (linked, already bool,
 		}
 
 		if err := os.Symlink(libPath, p); err != nil {
-			if rerr := copyOver(libPath, p); rerr != nil {
+			if rerr := copyOver(libPath, p, hook); rerr != nil {
 				return false, false, 0, errors.Join(err, fmt.Errorf("restore failed, library copy kept at %s: %w", libPath, rerr))
 			}
 
@@ -282,11 +297,13 @@ func linkFile(g game.Game, library, p string, size int64) (linked, already bool,
 		return false, false, 0, err
 	}
 
+	// A junction inside the library can redirect onto the game directory;
+	// refuse targets that resolve back into the game.
 	if resolved, rerr := filepath.EvalSymlinks(filepath.Dir(libPath)); rerr == nil && insideDir(g.Root, resolved) {
 		return false, false, 0, fmt.Errorf("library path resolves inside the game directory: %s", libPath)
 	}
 
-	if err := copyOver(p, libPath); err != nil {
+	if err := copyOver(p, libPath, hook); err != nil {
 		return false, false, 0, err
 	}
 
@@ -297,7 +314,7 @@ func linkFile(g game.Game, library, p string, size int64) (linked, already bool,
 	}
 
 	if err := os.Symlink(libPath, p); err != nil {
-		if rerr := copyOver(libPath, p); rerr != nil {
+		if rerr := copyOver(libPath, p, hook); rerr != nil {
 			return false, false, 0, errors.Join(err, fmt.Errorf("restore failed, library copy kept at %s: %w", libPath, rerr))
 		}
 
@@ -309,138 +326,270 @@ func linkFile(g game.Game, library, p string, size int64) (linked, already bool,
 	return true, false, size, nil
 }
 
-func Unlink(g game.Game, paths []string) ([]string, error) {
-	state, err := loadLinkState(g)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+// Unlink turns recorded links back into independent game files: the library
+// copy is moved (or, across volumes, copied and dropped) onto the game path,
+// so the library keeps nothing for the unlinked files.
+func Unlink(g game.Game, paths []string, prog Progress) ([]string, error) {
+	st, index, err := linkIndex(g)
+	if err != nil {
 		return nil, err
 	}
 
-	if state == nil || state.Library == "" {
+	if len(index) == 0 {
 		return nil, errors.New("no link library recorded for this game version")
 	}
 
-	var (
-		unlinked []string
-		pruned   = make(map[string]struct{})
-		errs     error
-	)
-
-	recorded := make(map[string]struct{}, len(state.Links))
-	for _, rel := range state.Links {
-		recorded[strings.ToLower(rel)] = struct{}{}
+	type job struct {
+		rel     string
+		game    string
+		lib     string
+		libRoot string
+		libSize int64
 	}
+
+	jobs := make([]job, 0, len(paths))
 
 	for _, p := range paths {
-		if _, err := os.Lstat(p); err != nil {
-			if !errors.Is(err, fs.ErrNotExist) {
-				errs = errors.Join(errs, fmt.Errorf("%s: %w", p, err))
+		rel := storage.GameRelative(g, p)
 
-				continue
+		entry, ok := index[strings.ToLower(rel)]
+		if !ok {
+			continue // not recorded: nothing this tool can undo
+		}
+
+		// Work on the recorded original-case path: callers may pass any case,
+		// and the restored file must keep its recorded name.
+		gamePath := filepath.Join(g.Root, filepath.FromSlash(entry.rel))
+		libPath := filepath.Join(entry.library, filepath.FromSlash(entry.rel))
+
+		size := int64(0)
+		if info, serr := os.Stat(libPath); serr == nil && info.Mode().IsRegular() {
+			size = info.Size()
+		}
+
+		jobs = append(jobs, job{rel: entry.rel, game: gamePath, lib: libPath, libRoot: entry.library, libSize: size})
+	}
+
+	var total int64
+	for _, j := range jobs {
+		total += j.libSize
+	}
+
+	var (
+		unlinked  []string
+		dropped   = make(map[string]struct{}, len(jobs))
+		errs      error
+		doneFiles int
+		doneBytes int64
+	)
+
+	for _, j := range jobs {
+		base := doneBytes
+		hook := func(copied int64) {
+			doneBytes = base + copied
+
+			if prog != nil {
+				prog(doneFiles, len(jobs), doneBytes, total)
 			}
+		}
 
-			if _, ok := recorded[strings.ToLower(storage.GameRelative(g, p))]; !ok {
-				continue
-			}
-
-			libPath := storage.LibraryPath(g, state.Library, p)
-			if _, lerr := os.Stat(libPath); lerr != nil {
-				if errors.Is(lerr, fs.ErrNotExist) {
-					pruned[strings.ToLower(storage.GameRelative(g, p))] = struct{}{}
-				} else {
-					errs = errors.Join(errs, fmt.Errorf("%s: library copy unreadable: %w", p, lerr))
-				}
-
-				continue
-			}
-
-			if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
-				errs = errors.Join(errs, fmt.Errorf("%s: %w", p, err))
-
-				continue
-			}
-
-			if rerr := copyOver(libPath, p); rerr != nil {
-				errs = errors.Join(errs, fmt.Errorf("%s: %w", p, rerr))
-
-				continue
-			}
-
-			unlinked = append(unlinked, p)
+		moved, stale, jerr := unlinkJob(j.game, j.lib, j.libRoot, hook)
+		if jerr != nil {
+			errs = errors.Join(errs, fmt.Errorf("%s: %w", j.game, jerr))
 
 			continue
 		}
 
-		restored, stale, err := unlinkOne(g, state.Library, p)
-		if err != nil {
-			errs = errors.Join(errs, fmt.Errorf("%s: %w", p, err))
+		if moved {
+			doneFiles++
+			doneBytes = base + j.libSize
 
-			continue
-		}
+			if prog != nil {
+				prog(doneFiles, len(jobs), doneBytes, total)
+			}
 
-		if restored {
-			unlinked = append(unlinked, p)
+			unlinked = append(unlinked, j.game)
+			dropped[strings.ToLower(j.rel)] = struct{}{}
 		} else if stale {
-			pruned[strings.ToLower(storage.GameRelative(g, p))] = struct{}{}
+			// Not a link into the library any more and no data missing: the
+			// record is obsolete and must not surface as a restore source.
+			dropped[strings.ToLower(j.rel)] = struct{}{}
 		}
 	}
 
-	dropped := make(map[string]struct{}, len(unlinked)+len(pruned))
-	maps.Copy(dropped, pruned)
+	for _, sec := range st.All() {
+		if sec == nil || len(sec.Links) == 0 {
+			continue
+		}
 
-	for _, p := range unlinked {
-		dropped[strings.ToLower(storage.GameRelative(g, p))] = struct{}{}
+		sec.Links = slices.DeleteFunc(sec.Links, func(rel string) bool {
+			_, ok := dropped[strings.ToLower(rel)]
+
+			return ok
+		})
 	}
 
-	state.Links = slices.DeleteFunc(state.Links, func(rel string) bool {
-		_, ok := dropped[strings.ToLower(rel)]
-
-		return ok
-	})
-
-	if serr := saveLinkState(g, state); serr != nil {
+	if serr := st.Save(); serr != nil {
 		errs = errors.Join(errs, serr)
 	}
 
 	return unlinked, errs
 }
 
-func unlinkOne(g game.Game, library, p string) (restored, stale bool, err error) {
-	libPath := storage.LibraryPath(g, library, p)
-	if !linkedTo(p, libPath) {
-		return false, true, nil
+// unlinkJob restores one path. moved reports that the game file holds the
+// data again; stale reports a record that no longer describes anything.
+func unlinkJob(gamePath, libPath, libRoot string, hook copyHook) (moved, stale bool, err error) {
+	if _, err := os.Lstat(gamePath); err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			return false, false, err
+		}
+
+		// A crash between removing the game file and creating the link
+		// leaves the path missing with the data safe in the library.
+		if _, serr := os.Stat(libPath); serr != nil {
+			if errors.Is(serr, fs.ErrNotExist) {
+				return false, true, nil // nothing on either side: dead record
+			}
+
+			return false, false, fmt.Errorf("library copy unreadable: %w", serr)
+		}
+
+		if err := moveBack(libPath, gamePath, libRoot, hook); err != nil {
+			return false, false, err
+		}
+
+		return true, false, nil
 	}
 
-	return true, false, copyOver(libPath, p)
+	if linkedTo(gamePath, libPath) {
+		if err := moveBack(libPath, gamePath, libRoot, hook); err != nil {
+			return false, false, err
+		}
+
+		return true, false, nil
+	}
+
+	return false, true, nil
 }
 
-func LinkedPaths(g game.Game) (map[string]struct{}, error) {
-	state, err := loadLinkState(g)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+// moveBack moves the library copy onto the game path. On the same volume
+// this is a plain rename; across volumes it copies and drops the original.
+func moveBack(libPath, gamePath, libRoot string, hook copyHook) error {
+	// The destination may still be the symbolic link; remove it first so the
+	// rename replaces it instead of writing through it.
+	if err := os.Remove(gamePath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+
+	err := os.Rename(libPath, gamePath)
+	if errors.Is(err, syscall.EXDEV) {
+		if err = copyOver(libPath, gamePath, hook); err != nil {
+			return err
+		}
+
+		if err := os.Remove(libPath); err != nil {
+			return fmt.Errorf("library copy kept at %s: %w", libPath, err)
+		}
+	} else if err != nil {
+		return err
+	}
+
+	// The restored file must be writable for the game and its launcher.
+	_ = win.ClearReadOnly(gamePath)
+
+	pruneEmptyDirs(libRoot, filepath.Dir(libPath))
+
+	return nil
+}
+
+// pruneEmptyDirs removes dir and its ancestors while they are empty, never
+// touching the library root itself.
+func pruneEmptyDirs(root, dir string) {
+	root = filepath.Clean(root)
+
+	for {
+		dir = filepath.Clean(dir)
+		if !insideDir(root, dir) || strings.EqualFold(dir, root) {
+			return
+		}
+
+		if os.Remove(dir) != nil {
+			return // not empty or unremovable: stop
+		}
+
+		dir = filepath.Dir(dir)
+	}
+}
+
+// LinkedPaths returns the recorded links that still exist as symbolic links
+// into their library, or whose game file is missing while the library holds
+// the data (restore sources for unlink). Keys are lower-cased absolute paths
+// for matching; values keep the recorded original case.
+func LinkedPaths(g game.Game) (map[string]string, error) {
+	_, index, err := linkIndex(g)
+	if err != nil {
 		return nil, err
 	}
 
-	if state == nil || state.Library == "" {
-		return map[string]struct{}{}, nil
-	}
+	out := make(map[string]string, len(index))
 
-	out := make(map[string]struct{}, len(state.Links))
-
-	for _, rel := range state.Links {
-		p := filepath.Join(g.Root, filepath.FromSlash(rel))
-		libPath := filepath.Join(state.Library, filepath.FromSlash(rel))
+	for _, entry := range index {
+		p := filepath.Join(g.Root, filepath.FromSlash(entry.rel))
+		libPath := filepath.Join(entry.library, filepath.FromSlash(entry.rel))
 
 		if linkedTo(p, libPath) {
-			out[strings.ToLower(filepath.Clean(p))] = struct{}{}
+			out[strings.ToLower(filepath.Clean(p))] = p
 
 			continue
 		}
 
 		if _, err := os.Lstat(p); errors.Is(err, fs.ErrNotExist) {
 			if _, lerr := os.Stat(libPath); lerr == nil {
-				out[strings.ToLower(filepath.Clean(p))] = struct{}{}
+				out[strings.ToLower(filepath.Clean(p))] = p
 			}
 		}
 	}
+
+	return out, nil
+}
+
+// StubbedPaths returns the recorded stubbed files (locked zero-byte copies)
+// across all version sections, absolute with original case, keeping only
+// paths that still exist on disk.
+func StubbedPaths(g game.Game) ([]string, error) {
+	st, err := storage.LoadLock(g)
+	if err != nil {
+		return nil, err
+	}
+
+	seen := make(map[string]struct{})
+
+	var out []string
+
+	for _, sec := range st.All() {
+		if sec == nil {
+			continue
+		}
+
+		for _, rel := range sec.Stubbed {
+			p := filepath.Join(g.Root, filepath.FromSlash(rel))
+			key := strings.ToLower(filepath.Clean(p))
+
+			if _, ok := seen[key]; ok {
+				continue
+			}
+
+			if info, err := os.Lstat(p); err != nil || info.Size() != 0 {
+				continue // gone or already restored: the record is stale
+			}
+
+			seen[key] = struct{}{}
+
+			out = append(out, p)
+		}
+	}
+
+	slices.Sort(out)
 
 	return out, nil
 }
@@ -459,7 +608,7 @@ func linkedTo(p, libPath string) bool {
 	return strings.EqualFold(filepath.Clean(target), filepath.Clean(libPath))
 }
 
-func copyOver(src, dst string) error {
+func copyOver(src, dst string, hook copyHook) error {
 	tmp, err := os.CreateTemp(filepath.Dir(dst), ".genshin-cleaner-*")
 	if err != nil {
 		return err
@@ -475,7 +624,37 @@ func copyOver(src, dst string) error {
 		return err
 	}
 
-	_, err = io.Copy(tmp, in)
+	var copied int64
+
+	if hook == nil {
+		_, err = io.Copy(tmp, in)
+	} else {
+		buf := make([]byte, 1<<20)
+
+		for {
+			n, rerr := in.Read(buf)
+			if n > 0 {
+				if _, werr := tmp.Write(buf[:n]); werr != nil {
+					err = werr
+
+					break
+				}
+
+				copied += int64(n)
+				hook(copied)
+			}
+
+			if rerr == io.EOF {
+				break
+			}
+
+			if rerr != nil {
+				err = rerr
+
+				break
+			}
+		}
+	}
 
 	_ = in.Close()
 	if cerr := tmp.Close(); err == nil {
@@ -534,8 +713,23 @@ func validateLibrary(g game.Game, library string) error {
 	return nil
 }
 
+// insideDir reports whether p lies inside root. Both sides are resolved
+// where possible, so a junctioned selection root still contains the
+// physical paths behind it.
 func insideDir(root, p string) bool {
-	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(p))
+	return within(resolve(root), resolve(p))
+}
+
+func resolve(p string) string {
+	if r, err := filepath.EvalSymlinks(filepath.Clean(p)); err == nil {
+		return r
+	}
+
+	return filepath.Clean(p)
+}
+
+func within(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
 
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
 }
