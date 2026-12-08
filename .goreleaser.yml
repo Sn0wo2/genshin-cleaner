@@ -74,8 +74,28 @@ release:
     - glob: dist/Installer/*.msi
     - glob: dist/Portable/*.zip
   header: |
-    {{ if .Prerelease }}
-    > ⚠️ **WARNING: This is a pre-release version and is not recommended for production use.**
-    {{ end }}
-    > ℹ️ 默认安装包与压缩包已内置全部运行时，开箱即用。
-    > `lite` 版本不内置运行时（体积更小）：需先安装 [.NET Desktop Runtime 7.0 或更新](https://dotnet.microsoft.com/download/dotnet/7.0/runtime) 与 [Windows App SDK Runtime](https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads)（x64/x86 按系统选择）。
+    > [!WARNING]
+    > 请慎重清理影响游戏体验的「MusicGame 音频」和「音频资源包」!
+
+    ### 下载建议
+
+    > [!TIP]
+    > 在大部分情况下你应该下载 genshin-cleaner-{{ .Version }}-x64.msi
+    >
+    > lite 版本不内置运行时, 需提前安装 .NET Desktop Runtime 7.0 或更新版本 与 Windows App SDK Runtime
+    >
+    > 你也可以让你的 AI Agent 仅下载 CLI 后端: genshin-cleaner_{{ .Version }}_windows_amd64.zip
+
+    ---
+
+    > [!WARNING]
+    > Think twice before removing "MusicGame audio" and "Audio packs (.pck)", as doing so will affect your gameplay experience!
+
+    ### Recommended downloads
+
+    > [!TIP]
+    > In most cases, you should download genshin-cleaner-{{ .Version }}-x64.msi
+    >
+    > lite builds do not bundle the required runtimes. Please install .NET Desktop Runtime 7.0 or later and Windows App SDK Runtime beforehand
+    >
+    > You can also have your AI agent download just the CLI backend: genshin-cleaner_{{ .Version }}_windows_amd64.zip
