@@ -9,10 +9,6 @@ import (
 )
 
 const (
-	StatusLogInfo  = 101
-	StatusLogWarn  = 102
-	StatusLogError = 103
-
 	StatusResultOK      = 200
 	StatusResultFailed  = 201
 	StatusResultPartial = 202
@@ -32,14 +28,6 @@ const (
 )
 
 var buildVersion = "0.0.0"
-
-type Request struct {
-	V         int             `json:"v"`
-	Action    string          `json:"action"`
-	Root      string          `json:"root,omitempty"`
-	Selection *game.Selection `json:"selection,omitempty"`
-	LinkDir   string          `json:"linkDir,omitempty"`
-}
 
 type Result struct {
 	Status int    `json:"status"`
@@ -173,7 +161,3 @@ func NewDeleteData(g game.Game, stage string, totalItems int, totalBytes int64, 
 
 	return data
 }
-
-func NoData() Data { return Data{V: Version, Version: buildVersion} }
-
-func StageData(stage string) Data { return Data{V: Version, Version: buildVersion, Stage: stage} }
