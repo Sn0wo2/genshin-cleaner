@@ -17,8 +17,8 @@ builds:
       - -s -w -X github.com/Sn0wo2/genshin-cleaner/internal/backend.buildVersion={{.Version}}
     hooks:
       post:
-        - '{{ if eq .Arch "amd64" }}node UI/pack.js x64 --version "{{ .Version }}" --output "dist/Installer/genshin-cleaner-{{ .Version }}-x64.msi" --portable "dist/Portable/genshin-cleaner-{{ .Version }}-portable-x64.zip"{{ end }}'
-        - '{{ if eq .Arch "amd64" }}node UI/pack.js x86 --version "{{ .Version }}" --output "dist/Installer/genshin-cleaner-{{ .Version }}-x86.msi" --portable "dist/Portable/genshin-cleaner-{{ .Version }}-portable-x86.zip"{{ end }}'
+        - '{{ if eq .Arch "amd64" }}node UI/pack.js x64 --version "{{ .Version }}" --output "dist/Installer/genshin-cleaner-{{ .Version }}-x64.msi" --portable "dist/Portable/genshin-cleaner-{{ .Version }}-portable-x64.zip" --languages "dist/Portable/genshin-cleaner-{{ .Version }}-languages-x64.zip"{{ end }}'
+        - '{{ if eq .Arch "amd64" }}node UI/pack.js x86 --version "{{ .Version }}" --output "dist/Installer/genshin-cleaner-{{ .Version }}-x86.msi" --portable "dist/Portable/genshin-cleaner-{{ .Version }}-portable-x86.zip" --languages "dist/Portable/genshin-cleaner-{{ .Version }}-languages-x86.zip"{{ end }}'
         - '{{ if eq .Arch "amd64" }}node UI/pack.js x64 --version "{{ .Version }}" --self-contained false --output "dist/Installer/genshin-cleaner-{{ .Version }}-lite-x64.msi" --portable "dist/Portable/genshin-cleaner-{{ .Version }}-portable-lite-x64.zip"{{ end }}'
         - '{{ if eq .Arch "amd64" }}node UI/pack.js x86 --version "{{ .Version }}" --self-contained false --output "dist/Installer/genshin-cleaner-{{ .Version }}-lite-x86.msi" --portable "dist/Portable/genshin-cleaner-{{ .Version }}-portable-lite-x86.zip"{{ end }}'
 
@@ -74,9 +74,6 @@ release:
     - glob: dist/Installer/*.msi
     - glob: dist/Portable/*.zip
   header: |
-    > [!WARNING]
-    > 请慎重清理影响游戏体验的「MusicGame 音频」和「音频资源包」!
-
     ### 下载建议
 
     > [!TIP]
