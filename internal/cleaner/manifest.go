@@ -197,7 +197,7 @@ func backupManifestFile(g game.Game, path string, data []byte) error {
 		return err
 	}
 
-	for _, line := range bytes.Split(prev, []byte("\n")) {
+	for line := range bytes.SplitSeq(prev, []byte("\n")) {
 		trimmed := bytes.TrimRight(line, "\r\n")
 
 		var e manifestEntry
@@ -213,7 +213,7 @@ func backupManifestFile(g game.Game, path string, data []byte) error {
 		saved[key] = bytes.Clone(trimmed)
 	}
 
-	for _, line := range bytes.Split(data, []byte("\n")) {
+	for line := range bytes.SplitSeq(data, []byte("\n")) {
 		trimmed := bytes.TrimRight(line, "\r\n")
 
 		var e manifestEntry
@@ -258,7 +258,7 @@ func manifestBackupEntries(path string) (map[string][]byte, error) {
 
 	out := make(map[string][]byte)
 
-	for _, line := range bytes.Split(data, []byte("\n")) {
+	for line := range bytes.SplitSeq(data, []byte("\n")) {
 		trimmed := bytes.TrimRight(line, "\r\n")
 
 		var e manifestEntry

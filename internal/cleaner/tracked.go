@@ -26,7 +26,7 @@ func ManifestTracked(g game.Game) (map[string]struct{}, error) {
 			return out, err
 		}
 
-		for _, line := range bytes.Split(data, []byte("\n")) {
+		for line := range bytes.SplitSeq(data, []byte("\n")) {
 			var entry struct {
 				RemoteName string `json:"remoteName"`
 				LocalName  string `json:"localName"`
