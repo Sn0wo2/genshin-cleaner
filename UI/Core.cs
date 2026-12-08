@@ -200,7 +200,6 @@ public sealed record Result(int Status, string Msg, JsonElement Data)
 
 public sealed class Backend(string exePath)
 {
-    private const int RequestId = 1;
     private const int ErrorCancelled = 1223;
 
     public Task<Result> List(string? root = null, IProgress<Progress>? progress = null, CancellationToken ct = default)
@@ -226,17 +225,41 @@ public sealed class Backend(string exePath)
     public Task<Result> Act(string action, string root, IEnumerable<string> files, string? linkDir = null,
         IProgress<Progress>? progress = null, CancellationToken ct = default)
     {
-        return Run(action, root, new SelectionDto(files), linkDir, progress, ct);
+        return Run(action, root, new SelectionDto(files.ToArray()), linkDir, progress, ct);
     }
 
-    private static string EncodeRequest(string action, string? root, SelectionDto? selection, string? linkDir)
-    {
-        var request = new JsonRpcRequestDto("2.0", RequestId, "run",
-            new RequestDto(1, action, root, selection, linkDir));
+    private static string SelectionJson(SelectionDto selection) =>
+        JsonSerializer.Serialize(selection, ProtocolJson.Default.SelectionDto);
 
-        // The backend reads line-delimited JSON; without the trailing
-        // newline its channel splitter would trim the closing brace.
-        return JsonSerializer.Serialize(request, ProtocolJson.Default.JsonRpcRequestDto) + "\n";
+    private static IEnumerable<string> Arguments(string action, string? root, string? selectionPath,
+        string? linkDir, string? output)
+    {
+        yield return action;
+        yield return "--json";
+
+        if (!string.IsNullOrEmpty(root))
+        {
+            yield return "--root";
+            yield return root;
+        }
+
+        if (!string.IsNullOrEmpty(linkDir))
+        {
+            yield return "--link-dir";
+            yield return linkDir;
+        }
+
+        if (selectionPath is not null)
+        {
+            yield return "--selection-file";
+            yield return selectionPath;
+        }
+
+        if (output is not null)
+        {
+            yield return "--output";
+            yield return output;
+        }
     }
 
     private async Task<Result> Run(string action, string? root, SelectionDto? selection, string? linkDir,
@@ -245,17 +268,23 @@ public sealed class Backend(string exePath)
         DirectoryInfo? temp = null;
         const int stderrLimit = 40;
         var stderrTail = new Queue<string>(stderrLimit);
+        var stdout = new StringBuilder();
 
         try
         {
             temp = Directory.CreateDirectory(
                 Path.Combine(Path.GetTempPath(), "genshin-cleaner-" + Path.GetRandomFileName()));
-            var req = Path.Combine(temp.FullName, "request.json");
-            var res = Path.Combine(temp.FullName, "result.json");
-            await File.WriteAllTextAsync(req, EncodeRequest(action, root, selection, linkDir), ct);
+
+            string? selectionPath = null;
+            if (selection is not null)
+            {
+                selectionPath = Path.Combine(temp.FullName, "selection.json");
+                await File.WriteAllTextAsync(selectionPath, SelectionJson(selection), new UTF8Encoding(false), ct);
+            }
 
             var exit = await Cli.Wrap(exePath)
-                .WithArguments(new[] { "--request", req, "--result", res })
+                .WithArguments(Arguments(action, root, selectionPath, linkDir, null))
+                .WithStandardOutputPipe(PipeTarget.ToStringBuilder(stdout))
                 .WithStandardErrorPipe(PipeTarget.ToDelegate(line =>
                 {
                     // Backend progress lines drive the UI progress bar; they
@@ -281,9 +310,11 @@ public sealed class Backend(string exePath)
                 .WithValidation(CommandResultValidation.None)
                 .ExecuteAsync(ct);
 
-            if (File.Exists(res) &&
-                ProtocolData.ReadResult(await File.ReadAllTextAsync(res, ct)) is { } result)
-                return result;
+            if (ProtocolData.ParseResult(stdout.ToString()) is { } result) return result;
+
+            foreach (var line in stderrTail.Reverse())
+                if (ProtocolData.ParseResult(line) is { } structured)
+                    return structured;
 
             var tail = string.Join("\n", stderrTail);
             if (tail.Length > 4000) tail = "…\n" + tail[^4000..];
@@ -309,33 +340,32 @@ public sealed class Backend(string exePath)
         {
             temp = Directory.CreateDirectory(
                 Path.Combine(Path.GetTempPath(), "genshin-cleaner-" + Path.GetRandomFileName()));
-            var req = Path.Combine(temp.FullName, "request.json");
+            var selectionPath = Path.Combine(temp.FullName, "selection.json");
+            await File.WriteAllTextAsync(selectionPath,
+                SelectionJson(new SelectionDto(files.ToArray())), new UTF8Encoding(false));
             var res = Path.Combine(temp.FullName, "result.json");
-            await File.WriteAllTextAsync(req, EncodeRequest(action, root, new SelectionDto(files), linkDir));
 
             var arguments = new ProcessStartInfo
             {
                 FileName = exePath,
                 Verb = "runas",
                 UseShellExecute = true,
-                WindowStyle = ProcessWindowStyle.Hidden,
-                ArgumentList = { "--request", req, "--result", res }
+                WindowStyle = ProcessWindowStyle.Hidden
             };
+
+            foreach (var arg in Arguments(action, root, selectionPath, linkDir, res))
+                arguments.ArgumentList.Add(arg);
 
             using var process = Process.Start(arguments);
             if (process is null) return new Result(500, "failed to start elevated backend", default);
             await process.WaitForExitAsync();
 
-            // Any result the backend managed to serialize is authoritative,
-            // including failure statuses; the fallback is only for a missing
-            // or unparseable response file.
-            if (File.Exists(res) && ProtocolData.ReadResult(await File.ReadAllTextAsync(res)) is { } result)
+            if (File.Exists(res) && ProtocolData.ParseResult(await File.ReadAllTextAsync(res)) is { } result)
                 return result;
 
             return new Result(500,
                 $"elevated backend {action} failed: exit code {process.ExitCode}, " +
-                (File.Exists(res) ? "invalid result file" : "missing result file") +
-                $"\nrequest: {req}\nresult: {res}",
+                (File.Exists(res) ? "invalid result file" : "missing result file"),
                 default);
         }
         catch (Win32Exception ex) when (ex.NativeErrorCode == ErrorCancelled)
@@ -351,30 +381,13 @@ public sealed class Backend(string exePath)
 
 public static class ProtocolData
 {
-    internal static Result? ReadResult(string line)
+    internal static Result? ParseResult(string json)
     {
         try
         {
-            using var doc = JsonDocument.Parse(line);
-            var env = doc.RootElement;
-            if (env.ValueKind != JsonValueKind.Object ||
-                !env.TryGetProperty("jsonrpc", out var version) ||
-                version.GetString() != "2.0" ||
-                !env.TryGetProperty("id", out var id) ||
-                id.ValueKind != JsonValueKind.Number ||
-                id.GetInt32() != 1)
-                return null;
-
-            if (env.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object)
-            {
-                var message = error.TryGetProperty("message", out var messageElement)
-                    ? messageElement.GetString() ?? "backend error"
-                    : "backend error";
-
-                return new Result(500, message, default);
-            }
-
-            if (!env.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Object ||
+            using var doc = JsonDocument.Parse(json);
+            var result = doc.RootElement;
+            if (result.ValueKind != JsonValueKind.Object ||
                 !result.TryGetProperty("status", out var statusElement) ||
                 statusElement.ValueKind != JsonValueKind.Number ||
                 !statusElement.TryGetInt32(out var status) ||
@@ -458,7 +471,6 @@ public static class ProtocolData
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(SettingsDto))]
 [JsonSerializable(typeof(SelectionDto))]
-[JsonSerializable(typeof(JsonRpcRequestDto))]
 [JsonSerializable(typeof(Progress))]
 [JsonSerializable(typeof(List<ProtocolData.InstallDto>))]
 [JsonSerializable(typeof(List<ProtocolData.RuleDto>))]
@@ -470,11 +482,7 @@ internal sealed partial class ProtocolJson : JsonSerializerContext
 
 internal sealed record SettingsDto(string Language, bool DisclaimerAccepted);
 
-internal sealed record SelectionDto(IEnumerable<string>? Keep);
-
-internal sealed record RequestDto(int V, string Action, string? Root, SelectionDto? Selection, string? LinkDir);
-
-internal sealed record JsonRpcRequestDto(string Jsonrpc, int Id, string Method, RequestDto Params);
+internal sealed record SelectionDto(string[]? Keep);
 
 public sealed record InstallInfo(string Root);
 
