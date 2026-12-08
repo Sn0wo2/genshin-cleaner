@@ -9,7 +9,5 @@ import (
 )
 
 func main() {
-	if err := backend.NewCommand().Execute(); err != nil {
-		os.Exit(1)
-	}
+	os.Exit(backend.Execute())
 }
