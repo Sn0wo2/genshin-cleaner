@@ -21,7 +21,7 @@ func Discover(root string) ([]Game, error) {
 
 	root = filepath.Clean(root)
 
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	_ = fs.WalkDir(os.DirFS(root), ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			errs = errors.Join(errs, err)
 
@@ -29,7 +29,7 @@ func Discover(root string) ([]Game, error) {
 		}
 
 		if strings.EqualFold(d.Name(), "YuanShen_Data") || strings.EqualFold(d.Name(), "GenshinImpact_Data") {
-			if g, err := inspectData(filepath.Dir(path), d.Name()); err == nil {
+			if g, err := inspectData(filepath.Join(root, filepath.Dir(path)), d.Name()); err == nil {
 				games = append(games, g)
 			}
 
@@ -40,7 +40,7 @@ func Discover(root string) ([]Game, error) {
 			return nil
 		}
 
-		if !d.IsDir() || path == root {
+		if !d.IsDir() || path == "." {
 			return nil
 		}
 
@@ -52,7 +52,7 @@ func Discover(root string) ([]Game, error) {
 			return filepath.SkipDir
 		}
 
-		if strings.Count(strings.TrimPrefix(path, root), string(os.PathSeparator)) > 20 {
+		if strings.Count(path, "/") >= 20 {
 			return filepath.SkipDir
 		}
 
