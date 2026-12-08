@@ -1,10 +1,15 @@
 const { spawnSync } = require("node:child_process")
 const { randomUUID } = require("node:crypto")
-const { existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } = require("node:fs")
+const { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } = require("node:fs")
 const path = require("node:path")
 const { parseArgs } = require("node:util")
 
 const ARCHES = ["x86", "x64", "ARM64"]
+const XAML_MUI_FILES = new Set([
+  "microsoft.ui.xaml.dll.mui",
+  "microsoft.ui.xaml.phone.dll.mui",
+])
+const DEFAULT_CULTURES = new Set(["en-us", "zh-cn"])
 
 function main() {
   const { values, positionals } = parseArgs({
@@ -12,6 +17,7 @@ function main() {
     options: {
       output: { type: "string" },
       portable: { type: "string" },
+      languages: { type: "string" },
       version: { type: "string" },
       "self-contained": { type: "string" },
     },
@@ -50,16 +56,20 @@ function main() {
   }
 
   const selfContained = values["self-contained"] !== "false"
+  const LANGUAGES = values.languages !== undefined ? path.resolve(values.languages) : null
+  if (LANGUAGES !== null && !selfContained) {
+    throw new Error("language pack requires a self-contained publish")
+  }
   const suffix = selfContained ? "" : "-lite"
   const PUBLISH = path.join(ROOT, "dist", "publish")
   const MSI = values.output !== undefined
     ? path.resolve(values.output)
-    : values.portable === undefined
+    : values.portable === undefined && values.languages === undefined
       ? path.resolve(ROOT, "dist", "Installer", `genshin-cleaner-${VERSION}${suffix}-${arch}.msi`)
       : null
   const PORTABLE = values.portable !== undefined
     ? path.resolve(values.portable)
-    : values.output === undefined
+    : values.output === undefined && values.languages === undefined
       ? path.resolve(ROOT, "dist", "Portable", `genshin-cleaner-${VERSION}-portable${suffix}-${arch}.zip`)
       : null
 
@@ -80,6 +90,13 @@ function main() {
   if (!existsSync(path.join(PUBLISH, "genshin-cleaner.pri"))) {
     throw new Error("Published WinUI resources are missing: genshin-cleaner.pri")
   }
+
+  const xamlMui = collectXamlMui(PUBLISH)
+  if (LANGUAGES !== null) {
+    if (xamlMui.length === 0) throw new Error("Published WinUI XAML MUI files are missing")
+    zipLanguages(xamlMui, PUBLISH, LANGUAGES)
+  }
+  splitXamlMui(PUBLISH, xamlMui)
 
   if (MSI !== null) {
     mkdirSync(path.dirname(MSI), { recursive: true })
@@ -109,6 +126,43 @@ function main() {
     zipPublish(PUBLISH, PORTABLE)
     console.log(PORTABLE)
   }
+}
+
+function collectXamlMui(publish) {
+  const files = []
+  for (const entry of readdirSync(publish, { withFileTypes: true })) {
+    if (!entry.isDirectory() || DEFAULT_CULTURES.has(entry.name.toLowerCase())) continue
+    const dir = path.join(publish, entry.name)
+    for (const file of readdirSync(dir, { withFileTypes: true })) {
+      if (file.isFile() && XAML_MUI_FILES.has(file.name.toLowerCase())) {
+        files.push(`${entry.name}/${file.name}`)
+      }
+    }
+  }
+  return files.sort()
+}
+
+function splitXamlMui(publish, files) {
+  const candidates = new Set()
+  for (const file of files) {
+    const full = path.join(publish, ...file.split("/"))
+    rmSync(full, { force: true })
+    candidates.add(path.dirname(full))
+  }
+  for (const candidate of candidates) {
+    let dir = candidate
+    while (dir !== publish && existsSync(dir) && readdirSync(dir).length === 0) {
+      rmdirSync(dir)
+      dir = path.dirname(dir)
+    }
+  }
+}
+
+function zipLanguages(files, publish, zip) {
+  mkdirSync(path.dirname(zip), { recursive: true })
+  rmSync(zip, { force: true })
+  run(tarExe(), ["-a", "-c", "-f", zip, ...files], { cwd: publish })
+  console.log(zip)
 }
 
 function zipPublish(publish, zip) {
