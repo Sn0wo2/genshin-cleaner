@@ -33,9 +33,7 @@ jobs:
 
       - name: Apply Go fixes
         continue-on-error: true
-        run: |
-          go mod tidy
-          go fix ./...
+        run: go mod tidy
 
       - uses: golangci/golangci-lint-action@v9
         id: lint
