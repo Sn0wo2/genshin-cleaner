@@ -1,14 +1,14 @@
 package backend
 
 import (
-	"os"
+	"io"
 
 	"github.com/Sn0wo2/caelum"
 )
 
-func initLog() (*caelum.Logger, error) {
+func initLog(w io.Writer) (*caelum.Logger, error) {
 	cfg := caelum.DefaultConfig()
-	cfg.Writer = os.Stderr
+	cfg.Writer = w
 	cfg.Writers = []caelum.Writer{{
 		Target: caelum.WriterTargetBuffered,
 		Format: caelum.FormatJSON,
