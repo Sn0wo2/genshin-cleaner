@@ -10,31 +10,22 @@
 
 [【原神 v7.2】腾出 48.1 GB！开源清理工具: Genshin Cleaner](https://www.bilibili.com/video/BV1F2krz3EMD) (bilibili)
 
-## 使用
-
-如果你不确定你应该去 [Release](https://github.com/Sn0wo2/genshin-cleaner/releases) 下载哪个的话, 就下载`genshin-cleaner-x.x.x-x64.msi`(应该没有人会用x86了吧)
-
-| 文件 | 说明 |
-| --- | --- |
-| `genshin-cleaner-x.x.x-x64.msi` / `-x86.msi` | 安装版（默认）, 内置全部运行时 |
-| `genshin-cleaner-x.x.x-portable-x64.zip` / `-x86.zip` | 便携版（默认）, 内置全部运行时 |
-| `genshin-cleaner-x.x.x-lite-x64.msi` / `-lite-x86.msi` | 安装版（体积小）, 不内置运行时, 需先装 [.NET Desktop Runtime 7.0 或更新](https://dotnet.microsoft.com/download/dotnet/7.0/runtime) 与 [Windows App SDK Runtime](https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads)（x64/x86） |
-| `genshin-cleaner-x.x.x-portable-lite-x64.zip` / `-portable-lite-x86.zip` | 便携版（体积小）, 运行时要求同 lite 安装版 |
-| `genshin-cleaner-x.x.x_windows_amd64.zip` / `_386.zip` | 仅 CLI 后端 `genshin-cleaner-backend` |
-
 > [!TIP]
-> 启动器可能在更新后恢复部分文件，遇到这种情况再运行一次 `genshin-cleaner` 即可。
+> 若`YuanShen.exe / GenshinImpact.exe` 触发资源完整性校验, 可能需要重新下载已清理的资源。我们将继续研究无需侵入游戏进程的兼容方案  
+> 目前, 你可以考虑搭配 [Starward](https://github.com/Scighost/Starward) 的热更新接管功能, 减少已清理资源被重新下载的情况
+> 
+> Genshin Cleaner 的定位就是用一定的重新下载成本换取磁盘空间, 接受这个取舍才有使用它的必要
 
 ### 使用须知
 
-Genshin Cleaner 是第三方开源工具, 与米哈游、HoyoVerse 无关。
+本工具会直接删除或清零所选的『原神』资源文件, 且无法通过本工具恢复。如需恢复, 请使用启动器或游戏内的资源修复功能
 
-本工具会直接删除或清零所选的『原神』资源文件, 且无法通过本工具恢复。如需恢复, 请使用启动器或游戏内的资源修复功能。
-
-### 清理后的影响
+### 你需要知道的一些副作用
 
 - 删除的过场动画可能黑屏或被直接跳过
-- 如果你清理了 **MusicGame 或音频资源包**, **游戏内删除的音乐 / 音频将无法播放!!!**
+
+> [!WARNING]
+> **请慎重清理影响游戏体验的「MusicGame 音频」和「音频资源包」!**
 
   <table>
     <tr>
@@ -43,17 +34,25 @@ Genshin Cleaner 是第三方开源工具, 与米哈游、HoyoVerse 无关。
     </tr>
   </table>
 
-- 建议搭配 [Starward](https://github.com/Starward-Launcher/Starward) 的热更新接管功能, 减少已清理资源被重新下载的情况
-- 若游戏本体 (YuanShen.exe / GenshinImpact.exe) 触发资源完整性校验, 可能需要重新下载已清理的资源。目前暂无可靠的解决方案, 作者将继续研究无需修改游戏进程的兼容方案
+#### 关于 SSD 磨损
+
+即使每 42 天游戏更新, 触发了资源完整性校验, 你需要重新下载 ~80 GB 资源, 每年也仅增加 ~695 GB 的写入量
+
+以 1 TB SSD 为例:
+
+- QLC (100 TBW): 每年约 0.70%
+- TLC (600 TBW): 每年约 0.12%
+
+相比日常的游戏更新、软件安装、系统更新及缓存写入, 这点额外写入量通常微不足道, 无需过度担心
 
 ### 免责声明
 
-截至目前, 开发者尚未观察到因使用本工具而导致的账号处罚案例。
+Genshin Cleaner 是第三方开源工具, 与米哈游、HoYoverse 无关。
 
-由于游戏机制可能随版本更新而变化, 本工具不保证未来版本的兼容性及安全性。
+**Genshin Cleaner 不会侵入游戏进程, 也不会修改游戏内存**
+
+截至目前, 我们未观察到因使用 Genshin Cleaner 而导致的账号处罚案例
+
+由于游戏机制可能随版本更新而变化, 本工具不保证未来版本的兼容性及安全性
 
 本工具按现状提供, 请在确认所选内容后自愿使用, 并自行承担操作产生的后果。
-
----
-
-你的 Star 是开源项目作者继续维护的动力: [GitHub](https://github.com/Sn0wo2/genshin-cleaner)
