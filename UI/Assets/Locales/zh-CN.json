@@ -119,7 +119,7 @@
     "rules.cutsceneNatlan.title": "纳塔过场动画",
     "rules.cutsceneNatlan.note": "纳塔剧情过场视频 (含 StreamingAssets 与 Persistent), 清理后相关过场会黑屏或被跳过",
     "rules.cutsceneNodKrai.title": "挪德卡莱过场动画",
-    "rules.cutsceneNodKrai.note": "挪德克莱剧情过场视频 (含 StreamingAssets 与 Persistent), 清理后相关过场会黑屏或被跳过",
+    "rules.cutsceneNodKrai.note": "挪德卡莱剧情过场视频 (含 StreamingAssets 与 Persistent), 清理后相关过场会黑屏或被跳过",
     "rules.cutsceneSnezhnaya.title": "至冬过场动画",
     "rules.cutsceneSnezhnaya.note": "至冬剧情过场视频, 剧透风险高, 建议先通关 7.0 魔神任务再清理; 清理后相关过场会黑屏或被跳过",
     "rules.cutsceneEvents.title": "活动与杂项过场动画",
