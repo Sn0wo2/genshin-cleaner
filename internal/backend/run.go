@@ -513,17 +513,17 @@ func run(req request, stderr io.Writer) Result {
 	}
 
 	g := games[0]
-	rules, count, total, scanErr := scanRules(g, req.Selection, req.Action)
+	rules, count, total, scanErr := scanRules(g, req.selection, req.action)
 	failedScan = errors.Join(failedScan, scanErr)
 
-	if mutatingActions[req.Action] && scanErr != nil && (req.Action == actionDelete || len(rules) == 0) {
+	if mutatingActions[req.action] && scanErr != nil && (req.action == actionDelete || len(rules) == 0) {
 		return failed("failed to scan cleanup targets: "+scanErr.Error(), nil)
 	}
 
-	if req.Action == actionDry || req.Action == actionStubs || req.Action == actionLinked {
+	if req.action == actionDry || req.action == actionStubs || req.action == actionLinked {
 		stage, msg := StageDryRun, "dry run: files that would be cleaned"
 
-		switch req.Action {
+		switch req.action {
 		case actionStubs:
 			stage, msg = StageStubScan, "stub scan: 0-byte cleanup targets"
 		case actionLinked:
@@ -539,15 +539,15 @@ func run(req request, stderr io.Writer) Result {
 		return failed("genshin is running, close it before cleaning", nil)
 	}
 
-	tracked, trackedErr := trackedFor(g, req.Action)
+	tracked, trackedErr := trackedFor(g, req.action)
 	if trackedErr != nil {
 		return failed("cannot read the persist manifests: "+trackedErr.Error(), nil)
 	}
 
-	done, freed, stubbedInstead, mutationErr := mutate(g, req, rules, tracked)
+	done, freed, stubbedInstead, mutationErr := mutate(g, req, rules, tracked, stderr)
 	failedScan = errors.Join(failedScan, mutationErr)
 
-	stage, msg := mutationOutcome(req.Action, stubbedInstead)
+	stage, msg := mutationOutcome(req.action, stubbedInstead)
 
 	return resultWith(statusFor(failedScan), msg,
 		NewDeleteData(g, stage, count, total, done, freed, failedScan))
@@ -766,13 +766,15 @@ func containsFold(values []string, p string) bool {
 	return slices.ContainsFunc(values, func(v string) bool { return strings.EqualFold(v, p) })
 }
 
-// progressReporter streams mutation progress to stderr as JSON lines; the
-// UI parses "@progress" lines and drives its progress bar.
+// progressReporter streams mutation progress to stderr as JSON lines; the UI
+// parses "@progress" lines and drives its progress bar. File-level updates
+// are forced, chunk-level ones throttled by the reporter.
 type progressReporter struct {
 	last time.Time
+	out  io.Writer
 }
 
-func mutate(g game.Game, req Request, rules []Rule, tracked map[string]struct{}) (int, int64, int, error) {
+func mutate(g game.Game, req request, rules []Rule, tracked map[string]struct{}, stderr io.Writer) (int, int64, int, error) {
 	var (
 		handled        []string
 		stubbed        []string
@@ -797,7 +799,7 @@ func mutate(g game.Game, req Request, rules []Rule, tracked map[string]struct{})
 		}
 	}
 
-	reporter := &progressReporter{}
+	reporter := &progressReporter{out: stderr}
 
 	for _, r := range rules {
 		for _, t := range r.Targets {
@@ -806,7 +808,7 @@ func mutate(g game.Game, req Request, rules []Rule, tracked map[string]struct{})
 				// them so the library copy can be moved back. Recorded stubs
 				// from earlier versions have no size either, but unlock like
 				// any other stub.
-				switch req.Action {
+				switch req.action {
 				case actionUnlink:
 					handled = append(handled, t.Path)
 					done++
@@ -827,7 +829,7 @@ func mutate(g game.Game, req Request, rules []Rule, tracked map[string]struct{})
 
 			var err error
 
-			switch req.Action {
+			switch req.action {
 			case actionStub:
 				if err = cleaner.Stub(g, t.Path); err == nil {
 					freed += *t.SizeBytes
@@ -862,19 +864,19 @@ func mutate(g game.Game, req Request, rules []Rule, tracked map[string]struct{})
 			done++
 			reporter.force(done, filesTotal, freed, bytesTotal)
 
-			if req.Action != actionLink && req.Action != actionUnlink {
+			if req.action != actionLink && req.action != actionUnlink {
 				handled = append(handled, t.Path)
 			}
 
-			if req.Action == actionStub || req.Action == actionUnstub || (req.Action == actionDelete && isTracked) {
+			if req.action == actionStub || req.action == actionUnstub || (req.action == actionDelete && isTracked) {
 				stubbed = append(stubbed, t.Path)
 			}
 		}
 	}
 
-	switch req.Action {
+	switch req.action {
 	case actionLink:
-		res, err := cleaner.Link(g, req.LinkDir, linkPaths, reporter.report)
+		res, err := cleaner.Link(g, req.linkDir, linkPaths, reporter.report)
 		failed = errors.Join(failed, err)
 		done = len(res.Linked) + len(res.Already)
 		freed = res.MovedBytes
@@ -888,7 +890,7 @@ func mutate(g game.Game, req Request, rules []Rule, tracked map[string]struct{})
 
 		logInfo(fmt.Sprintf("unlink: moved back %d independent copies", len(unlinked)))
 	case actionStub, actionUnstub, actionDelete:
-		if req.Action == actionUnstub {
+		if req.action == actionUnstub {
 			changed, err := cleaner.UnstubManifests(g, handled)
 			failed = errors.Join(failed, err)
 
@@ -921,9 +923,6 @@ func mutate(g game.Game, req Request, rules []Rule, tracked map[string]struct{})
 	return done, freed, stubbedInstead, failed
 }
 
-// progressReporter streams mutation progress to stderr as JSON lines; the UI
-// parses "@progress" lines and drives its progress bar. File-level updates
-// are forced, chunk-level ones throttled by the reporter.
 func (p *progressReporter) force(filesDone, filesTotal int, doneBytes, totalBytes int64) {
 	line, err := json.Marshal(map[string]any{
 		"msg":        "progress",
@@ -1002,60 +1001,3 @@ func resultWith(status int, msg string, data any) Result {
 func failed(msg string, data any) Result {
 	return resultWith(StatusResultFailed, msg, data)
 }
-
-// gate releases end-of-input once the server has produced a response or a
-// handler has finished, whichever comes first. An immediate end of input
-// would make the server close the channel and drop the response still being
-// written; but no handler runs for a parse error, an unknown method or an
-// empty batch, so response output must release the gate for those too.
-type gate struct {
-	once sync.Once
-	done chan struct{}
-	seen atomic.Bool
-}
-
-func newGate() *gate {
-	return &gate{done: make(chan struct{})}
-}
-
-func (g *gate) release() { g.once.Do(func() { close(g.done) }) }
-
-type gatedReader struct {
-	io.Reader
-	gate *gate
-}
-
-func (r gatedReader) Read(p []byte) (int, error) {
-	n, err := r.Reader.Read(p)
-	if n > 0 {
-		r.gate.seen.Store(true)
-	}
-
-	// A stream that never delivered anything has no answer to wait for, and
-	// holding end of input back would deadlock the server.
-	if errors.Is(err, io.EOF) {
-		if !r.gate.seen.Load() {
-			return n, err
-		}
-
-		<-r.gate.done
-	}
-
-	return n, err
-}
-
-type gatedWriter struct {
-	io.Writer
-	gate *gate
-}
-
-func (w gatedWriter) Write(p []byte) (int, error) {
-	n, err := w.Writer.Write(p)
-	if n > 0 {
-		w.gate.release()
-	}
-
-	return n, err
-}
-
-func (gatedWriter) Close() error { return nil }
