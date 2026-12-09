@@ -231,6 +231,10 @@ func SyncManifests(g game.Game, stubPaths []string) (SyncResult, error) {
 
 		res.Manifests = append(res.Manifests, p)
 		res.Entries += entries
+		if err := updateBaseHash(g, p, out); err != nil {
+			errs = errors.Join(errs, err)
+			syncFailed = true
+		}
 	}
 
 	if syncFailed {
