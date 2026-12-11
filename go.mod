@@ -1,12 +1,12 @@
 module github.com/Sn0wo2/genshin-cleaner
 
-go 1.26.0
+go 1.26.12
 
 require (
 	github.com/Sn0wo2/caelum v0.6.0
 	github.com/hashicorp/go-version v1.9.0
 	github.com/spf13/cobra v1.10.2
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 	gopkg.in/ini.v1 v1.68.0
 )
 
