@@ -23,7 +23,7 @@ public sealed partial class FileRules : UserControl
 
     public void Show(CleanerState state)
     {
-        List.ItemsSource = state.Rules;
+        if (!ReferenceEquals(List.ItemsSource, state.Rules)) List.ItemsSource = state.Rules;
     }
 
     private void OnSelectClick(object sender, RoutedEventArgs e)

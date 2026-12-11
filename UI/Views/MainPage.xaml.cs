@@ -1,8 +1,7 @@
 using Windows.Storage.Pickers;
-using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
+using UI.Views;
 using WinRT.Interop;
 
 namespace UI;
@@ -17,12 +16,12 @@ public sealed partial class MainPage : Page
         Unlink
     }
 
-    private readonly Backend _backend = new(Path.Combine(AppContext.BaseDirectory, "genshin-cleaner-backend.exe"));
+    private static readonly string BackendPath = Path.Combine(AppContext.BaseDirectory, "genshin-cleaner-backend.exe");
+    private readonly Backend _backend = new(BackendPath);
     private readonly CleanerState _state = new();
     private PreviewMode _mode = PreviewMode.Clean;
-    private string? _emptyActionKey;
-
-    private string? _emptyMsgKey;
+    private string? _previewError;
+    private string? _busyKey;
 
     public MainPage()
     {
@@ -37,10 +36,7 @@ public sealed partial class MainPage : Page
         L.LanguageChanged += (_, _) =>
         {
             if (ScanStatus.Visibility == Visibility.Visible) ScanStatus.Text = L.Text("scan.noneBody");
-            if (_emptyMsgKey is not null) EmptyMsg.Text = L.Text(_emptyMsgKey);
-            if (_emptyActionKey is not null) EmptyButton.Content = L.Text(_emptyActionKey);
-            UpdateSummary();
-            SetState();
+            Render();
         };
     }
 
@@ -48,65 +44,12 @@ public sealed partial class MainPage : Page
     {
         if (L.DisclaimerAccepted) return;
 
-        await ShowDisclaimerAsync(countdown: true);
+        await Dialogs.ShowDisclaimer(XamlRoot, countdown: true);
     }
 
     private async void OnAboutClick(object sender, RoutedEventArgs e)
     {
-        await ShowDisclaimerAsync(countdown: false);
-    }
-
-    private async Task ShowDisclaimerAsync(bool countdown)
-    {
-        var hint = new TextBlock
-        {
-            Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
-            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
-            TextWrapping = TextWrapping.Wrap
-        };
-
-        var dialog = new ContentDialog
-        {
-            Title = L.Text(countdown ? "disclaimer.title" : "about.title"),
-            Content = new ScrollViewer
-            {
-                MaxHeight = 480,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                Content = new StackPanel
-                {
-                    Spacing = 12,
-                    Children = { Markdown.Build(L.Text("disclaimer.body")), hint }
-                }
-            },
-            PrimaryButtonText = L.Text("disclaimer.accept"),
-            IsPrimaryButtonEnabled = !countdown,
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = XamlRoot
-        };
-
-        if (countdown)
-        {
-            var remaining = 5;
-            hint.Text = L.Format("disclaimer.countdown", remaining);
-            var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-            timer.Tick += (_, _) =>
-            {
-                remaining--;
-                if (remaining > 0)
-                {
-                    hint.Text = L.Format("disclaimer.countdown", remaining);
-                    return;
-                }
-
-                timer.Stop();
-                dialog.IsPrimaryButtonEnabled = true;
-                hint.Text = "";
-            };
-            timer.Start();
-        }
-
-        await dialog.ShowAsync();
-        L.AcceptDisclaimer();
+        await Dialogs.ShowDisclaimer(XamlRoot, countdown: false);
     }
 
     private void OnLanguageChanged(object sender, SelectionChangedEventArgs e)
@@ -126,67 +69,14 @@ public sealed partial class MainPage : Page
         UpdateSummary();
     }
 
-    private async void OnScanClick(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            if (_state.Busy) return;
-            if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "genshin-cleaner-backend.exe")))
-            {
-                await Utils.ShowInfo(XamlRoot, L.Text("scan.backendMissingTitle"), L.Text("scan.backendMissingBody"));
-                return;
-            }
+    private async void OnScanClick(object sender, RoutedEventArgs e) => await Scan(browse: false);
 
-            _state.Selected = null;
-            _mode = PreviewMode.Clean;
-            _state.Rules = [];
-            Rules.Show(_state);
-            UpdateSummary();
-            ScanStatus.Visibility = Visibility.Collapsed;
-            SetBusy(true, "scan.progress");
-
-            var result = await _backend.List(null, NewUiProgress());
-            SetBusy(false);
-
-            if (!result.Succeeded)
-            {
-                if (_state.Installs.Count > 0) ShowEmpty("install.pick", null);
-                await Utils.ShowInfo(XamlRoot, L.Text("scan.failedTitle"), result.Msg);
-                return;
-            }
-
-            var installs = ProtocolData.InstallsFrom(result.Data);
-            if (installs.Count > 0)
-            {
-                _state.Installs = installs;
-                ShowEmpty("install.pick", null);
-                GameSelect.ItemsSource = _state.Installs;
-                GameSelect.SelectedIndex = installs.Count == 1 ? 0 : -1;
-                return;
-            }
-
-            ScanStatus.Text = L.Text("scan.noneBody");
-            ScanStatus.Visibility = Visibility.Visible;
-            await BrowseAsync();
-        }
-        catch (Exception ex)
-        {
-            SetBusy(false);
-            await Utils.ShowInfo(XamlRoot, L.Text("scan.failedTitle"), ex.ToString());
-        }
-    }
+    private async void OnBrowseClick(object sender, RoutedEventArgs e) => await Scan(browse: true);
 
     private void OnBackClick(object sender, RoutedEventArgs e)
     {
         if (_state.Busy) return;
-        _state.Selected = null;
-        _mode = PreviewMode.Clean;
-        _state.Rules = [];
-        Rules.Show(_state);
-        UpdateSummary();
         GameSelect.SelectedIndex = -1;
-        ShowEmpty("install.pick", null);
-        SetState();
     }
 
     private void OnRefreshClick(object sender, RoutedEventArgs e)
@@ -209,10 +99,11 @@ public sealed partial class MainPage : Page
 
     private async void OnActClick(object sender, RoutedEventArgs e)
     {
+        var actionStarted = false;
         var needsRefresh = false;
         try
         {
-            if (_state is not { Busy: false, Selected: not null } || !_state.HasSelection) return;
+            if (_state is not { Busy: false, Selected: { } root } || !_state.HasSelection) return;
 
             var action = (string)((Button)sender).Tag;
             var allowed = action switch
@@ -226,6 +117,7 @@ public sealed partial class MainPage : Page
             };
             if (!allowed) return;
 
+            var rules = _state.Rules;
             string? linkDir = null;
             if (action == "link")
             {
@@ -234,177 +126,142 @@ public sealed partial class MainPage : Page
                 linkDir = folder.Path;
             }
 
-            var root = _state.Selected;
             var files = _state.SelectedFiles.Select(f => f.Path).ToList();
             var count = files.Count;
-            var bytes = Utils.FormatBytes(_state.SelectedBytes);
+            var bytes = FileItem.FormatBytes(_state.SelectedBytes);
 
-            var confirm = new ContentDialog
-            {
-                Title = L.Text(action + ".confirmTitle"),
-                Content = new StackPanel
-                {
-                    Spacing = 8,
-                    Children =
-                    {
-                        new TextBlock
-                        {
-                            Text = root,
-                            FontWeight = FontWeights.Medium,
-                            TextTrimming = TextTrimming.CharacterEllipsis
-                        },
-                        new TextBlock
-                        {
-                            Text = L.Format(action + ".confirmBody", count, bytes, linkDir ?? ""),
-                            TextWrapping = TextWrapping.Wrap,
-                            Opacity = 0.8
-                        }
-                    }
-                },
-                PrimaryButtonText = L.Text(action + ".primary"),
-                CloseButtonText = L.Text("dialog.cancel"),
-                DefaultButton = ContentDialogButton.Primary,
-                XamlRoot = XamlRoot
-            };
+            if (!await Dialogs.ConfirmAction(XamlRoot, action, root, count, bytes, linkDir)) return;
+            if (_state.Busy || !ReferenceEquals(rules, _state.Rules)) return;
 
-            if (action == "delete")
-            {
-                var resources = Application.Current.Resources;
-                confirm.Resources["AccentButtonBackground"] = resources["DangerButtonBackground"];
-                confirm.Resources["AccentButtonBackgroundPointerOver"] = resources["DangerButtonBackgroundPointerOver"];
-                confirm.Resources["AccentButtonBackgroundPressed"] = resources["DangerButtonBackgroundPressed"];
-            }
-
-            if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
-
-            SetBusy(true, action + ".progress");
-            needsRefresh = true;
-            var result = await _backend.Act(action, root, files, linkDir,
-                NewUiProgress());
+            actionStarted = needsRefresh = true;
+            SetBusy(action + ".progress");
+            var result = await _backend.Act(action, root, files, linkDir, NewUiProgress());
             needsRefresh = result.Status is not 201;
 
-            if (result.Partial && await new ContentDialog
-                {
-                    Title = L.Text(action + ".elevateTitle"),
-                    Content = L.Format(action + ".elevateBody",
-                        ProtocolData.DeleteFrom(result.Data)?.Failed.Length ?? 0),
-                    PrimaryButtonText = L.Text(action + ".elevatePrimary"),
-                    CloseButtonText = L.Text("dialog.cancel"),
-                    DefaultButton = ContentDialogButton.Primary,
-                    XamlRoot = XamlRoot
-                }.ShowAsync() == ContentDialogResult.Primary)
+            var outcome = result.Succeeded ? ProtocolData.DeleteFrom(result.Data) : null;
+            if (result.Partial && await Dialogs.ConfirmElevation(XamlRoot, action, outcome?.Failed.Length ?? 0))
             {
-                result = await _backend.ElevatedAct(action, root, files, linkDir) ?? result;
+                if (await _backend.ElevatedAct(action, root, files, linkDir) is { } elevated)
+                {
+                    result = elevated;
+                    outcome = result.Succeeded ? ProtocolData.DeleteFrom(result.Data) : null;
+                }
             }
 
             if (result.Succeeded)
             {
-                var outcome = ProtocolData.DeleteFrom(result.Data);
                 var failed = outcome?.Failed ?? [];
                 if (result.Partial)
-                    await Utils.ShowInfo(XamlRoot, L.Text(action + ".partialTitle"),
+                    await Dialogs.ShowInfo(XamlRoot, L.Text(action + ".partialTitle"),
                         result.Msg + FormatFailures(failed));
                 else
-                    await Utils.ShowInfo(XamlRoot, L.Text(action + ".doneTitle"),
+                    await Dialogs.ShowInfo(XamlRoot, L.Text(action + ".doneTitle"),
                         L.Format(action + ".doneBody", outcome?.DoneItems ?? 0, count,
-                            Utils.FormatBytes(outcome?.FreedBytes ?? 0), bytes));
+                            FileItem.FormatBytes(outcome?.FreedBytes ?? 0), bytes));
 
                 var completedPaths = files.ToHashSet(StringComparer.OrdinalIgnoreCase);
                 completedPaths.ExceptWith(failed.Where(f => f.Path is not null).Select(f => f.Path!));
-                _state.Rules = _state.Rules
-                    .Select(g => new RuleGroup
+                _state.Rules = _state.Rules.Select(g =>
+                {
+                    var remaining = g.Files.Where(f => !completedPaths.Contains(f.Path)).ToList();
+                    return remaining.Count == g.Files.Count ? g : new RuleGroup
                     {
                         Id = g.Id,
                         Params = g.Params,
-                        Files = g.Files
-                            .Where(f => !completedPaths.Contains(f.Path))
-                            .ToList()
-                    })
-                    .Where(g => g.Files.Count > 0)
-                    .ToList();
-                Rules.Show(_state);
-                if (_state.Rules.Count == 0)
-                    ShowEmpty(EmptyKey, "review.refresh");
-                SetBusy(false);
+                        Files = remaining.Select(f => new FileItem { Path = f.Path, Size = f.Size, Selected = f.Selected }).ToList()
+                    };
+                }).Where(g => g.Files.Count > 0).ToList();
+                needsRefresh = false;
             }
             else
             {
-                FinishFailedAct(needsRefresh);
-                await Utils.ShowInfo(XamlRoot, L.Text(action + ".failedTitle"), result.Msg);
+                await Dialogs.ShowInfo(XamlRoot, L.Text(action + ".failedTitle"), result.Msg);
             }
         }
         catch (Exception ex)
         {
-            FinishFailedAct(needsRefresh);
-            await Utils.ShowInfo(XamlRoot, L.Text("error.title"), ex.ToString());
+            await Dialogs.ShowInfo(XamlRoot, L.Text("error.title"), ex.ToString());
+        }
+        finally
+        {
+            if (needsRefresh)
+            {
+                _state.Rules = [];
+                _previewError = "review.refreshRequired";
+            }
+
+            if (actionStarted) SetBusy(null);
         }
     }
 
-    private void FinishFailedAct(bool needsRefresh)
-    {
-        if (needsRefresh)
-        {
-            _state.Rules = [];
-            Rules.Show(_state);
-            ShowEmpty("review.refreshRequired", "review.refresh");
-        }
-
-        SetBusy(false);
-    }
-
-    private async void OnBrowseClick(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            await BrowseAsync();
-        }
-        catch (Exception ex)
-        {
-            SetBusy(false);
-            await Utils.ShowInfo(XamlRoot, L.Text("scan.failedTitle"), ex.ToString());
-        }
-    }
-
-    private async Task BrowseAsync()
+    private async Task Scan(bool browse)
     {
         if (_state.Busy) return;
-        var folder = await PickFolderAsync();
-        if (folder is null) return;
-
         try
         {
-            SetBusy(true, "scan.progress");
-            var result = await _backend.List(folder.Path, NewUiProgress());
-            SetBusy(false);
-
-            if (!result.Succeeded)
+            if (!browse && !File.Exists(BackendPath))
             {
-                await Utils.ShowInfo(XamlRoot, L.Text("scan.failedTitle"), result.Msg);
+                await Dialogs.ShowInfo(XamlRoot, L.Text("scan.backendMissingTitle"), L.Text("scan.backendMissingBody"));
                 return;
             }
 
-            var found = ProtocolData.InstallsFrom(result.Data);
-            if (found.Count == 0)
+            SetBusy("scan.progress");
+            if (!browse)
             {
-                await Utils.ShowInfo(XamlRoot, L.Text("scan.failedTitle"),
-                    L.Text("scan.noneBody") + FormatFailures(ProtocolData.FailedFrom(result.Data)));
-                return;
+                GameSelect.SelectedIndex = -1;
+                ScanStatus.Visibility = Visibility.Collapsed;
             }
 
-            foreach (var install in found.Where(install =>
-                         !_state.Installs.Any(i => i.Root.Equals(install.Root, StringComparison.OrdinalIgnoreCase))))
-                _state.Installs.Add(install);
+            while (true)
+            {
+                var folder = browse ? await PickFolderAsync() : null;
+                if (browse && folder is null) return;
 
-            GameSelect.ItemsSource = null;
-            GameSelect.ItemsSource = _state.Installs;
-            GameSelect.SelectedItem =
-                _state.Installs.First(i => i.Root.Equals(found[0].Root, StringComparison.OrdinalIgnoreCase));
+                var result = await _backend.List(folder?.Path, NewUiProgress());
+                if (!result.Succeeded)
+                {
+                    await Dialogs.ShowInfo(XamlRoot, L.Text("scan.failedTitle"), result.Msg);
+                    return;
+                }
+
+                var found = ProtocolData.InstallsFrom(result.Data);
+                if (found.Count > 0)
+                {
+                    var roots = StringComparer.OrdinalIgnoreCase;
+                    _state.Installs = browse
+                        ? _state.Installs.Concat(found).DistinctBy(i => i.Root, roots).ToList()
+                        : found;
+                    GameSelect.SelectedIndex = -1;
+                    GameSelect.ItemsSource = _state.Installs;
+                    GameSelect.SelectedIndex = browse
+                        ? _state.Installs.FindIndex(i => roots.Equals(i.Root, found[0].Root))
+                        : found.Count == 1 ? 0 : -1;
+                    break;
+                }
+
+                if (browse)
+                {
+                    await Dialogs.ShowInfo(XamlRoot, L.Text("scan.failedTitle"),
+                        L.Text("scan.noneBody") + FormatFailures(ProtocolData.FailedFrom(result.Data)));
+                    return;
+                }
+
+                ScanStatus.Text = L.Text("scan.noneBody");
+                ScanStatus.Visibility = Visibility.Visible;
+                browse = true;
+            }
         }
         catch (Exception ex)
         {
-            SetBusy(false);
-            await Utils.ShowInfo(XamlRoot, L.Text("scan.failedTitle"), ex.ToString());
+            await Dialogs.ShowInfo(XamlRoot, L.Text("scan.failedTitle"), ex.ToString());
+            return;
         }
+        finally
+        {
+            if (_state.Busy) SetBusy(null);
+        }
+
+        await RefreshPreview();
     }
 
     private async Task<Windows.Storage.StorageFolder?> PickFolderAsync()
@@ -421,7 +278,10 @@ public sealed partial class MainPage : Page
         if (root == _state.Selected) return;
         _state.Selected = root;
         _mode = PreviewMode.Clean;
+        _state.Rules = [];
+        _previewError = null;
         if (root is not null && !_state.Busy) _ = RefreshPreview();
+        else Render();
     }
 
     private async Task RefreshPreview()
@@ -429,91 +289,67 @@ public sealed partial class MainPage : Page
         if (_state.Busy || _state.Selected is null) return;
 
         _state.Rules = [];
-        Rules.Show(_state);
-        UpdateSummary();
-        SetBusy(true, "review.loading");
-
-        var result = _mode == PreviewMode.Unlink
-            ? await _backend.Linked(_state.Selected, NewUiProgress())
-            : await _backend.DryRun(_state.Selected, NewUiProgress(),
-                stubs: _mode == PreviewMode.Unlock);
-
-        if (result.Succeeded)
+        _previewError = null;
+        SetBusy("review.loading");
+        try
         {
-            _state.Rules = ProtocolData.RuleGroups(result.Data);
-            Rules.Show(_state);
-            if (_state.Rules.Count == 0)
-                ShowEmpty(EmptyKey, "review.refresh");
+            var result = await _backend.Preview(_mode switch
+            {
+                PreviewMode.Unlink => "linked",
+                PreviewMode.Unlock => "stubs",
+                _ => "dry"
+            }, _state.Selected, NewUiProgress());
+            if (result.Succeeded) _state.Rules = ProtocolData.RuleGroups(result.Data);
+            else _previewError = "review.dryRunFailedTitle";
         }
-        else
+        catch (Exception)
         {
-            ShowEmpty("review.dryRunFailedTitle", "review.refresh");
+            _previewError = "review.dryRunFailedTitle";
         }
-
-        SetBusy(false);
-        SetState();
+        finally
+        {
+            SetBusy(null);
+        }
     }
 
-    private string EmptyKey => _mode switch
-    {
-        PreviewMode.Unlock => "unstub.empty",
-        PreviewMode.Link => "link.empty",
-        PreviewMode.Unlink => "unlink.empty",
-        _ => "review.empty"
-    };
-
-    private string _busyText = "";
-
-    // The backend reports mutation progress on stderr; the bar is
-    // determinate once the first numbers arrive and stays indeterminate for
-    // plain scans.
     private IProgress<Progress> NewUiProgress()
     {
         return new Progress<Progress>(p =>
         {
-            if (p.BytesTotal > 0)
+            if (_busyKey is null) return;
+            var fraction = p.BytesTotal > 0 ? (double)p.BytesDone / p.BytesTotal
+                : p.FilesTotal > 0 ? (double)p.FilesDone / p.FilesTotal : (double?)null;
+            if (fraction is { } value)
             {
                 BusyBar.IsIndeterminate = false;
-                BusyBar.Value = Math.Clamp((double)p.BytesDone / p.BytesTotal, 0, 1);
-            }
-            else if (p.FilesTotal > 0)
-            {
-                BusyBar.IsIndeterminate = false;
-                BusyBar.Value = Math.Clamp((double)p.FilesDone / p.FilesTotal, 0, 1);
+                BusyBar.Value = Math.Clamp(value, 0, 1);
             }
 
-            var detail = p.FilesTotal > 0 || p.BytesTotal > 0
-                ? $"{p.FilesDone}/{p.FilesTotal} · {Utils.FormatBytes(p.BytesDone)}/{Utils.FormatBytes(p.BytesTotal)}"
-                : "";
-            BusyMsg.Text = detail.Length > 0 ? $"{_busyText}\n{detail}" : _busyText;
+            var text = L.Text(_busyKey);
+            BusyMsg.Text = fraction is not null
+                ? $"{text}\n{p.FilesDone}/{p.FilesTotal} · {FileItem.FormatBytes(p.BytesDone)}/{FileItem.FormatBytes(p.BytesTotal)}"
+                : text;
         });
     }
 
-    private void SetBusy(bool busy, string? msgKey = null)
+    private void SetBusy(string? msgKey)
     {
-        _state.Busy = busy;
-        if (msgKey is not null)
-        {
-            _busyText = L.Text(msgKey);
-            BusyMsg.Text = _busyText;
-        }
-
+        _state.Busy = msgKey is not null;
+        _busyKey = msgKey;
+        if (msgKey is not null) BusyMsg.Text = L.Text(msgKey);
         BusyBar.IsIndeterminate = true;
         BusyBar.Value = 0;
-
-        StartScanButton.IsEnabled = !busy;
-        StartBrowseButton.IsEnabled = !busy;
-        BrowseButton.IsEnabled = !busy;
-        GameSelect.IsEnabled = !busy;
-        RescanButton.IsEnabled = !busy;
-        RefreshButton.IsEnabled = !busy;
-        Rules.IsEnabled = !busy;
-        UpdateSummary();
-        SetState();
+        Render();
     }
 
-    private void SetState()
+    private void Render()
     {
+        Rules.Show(_state);
+        StartScanButton.IsEnabled = StartBrowseButton.IsEnabled = BrowseButton.IsEnabled =
+            GameSelect.IsEnabled = RescanButton.IsEnabled = RefreshButton.IsEnabled =
+                Rules.IsEnabled = !_state.Busy;
+        UpdateSummary();
+
         StartPanel.Visibility = !_state.Busy && _state.Installs.Count == 0
             ? Visibility.Visible
             : Visibility.Collapsed;
@@ -522,28 +358,16 @@ public sealed partial class MainPage : Page
         ReviewPanel.Visibility = !_state.Busy && _state.Rules.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         BackButton.Visibility = ReviewPanel.Visibility;
 
-        ReviewTitle.Text = L.Text(_mode switch
+        var (title, subtitle, nextTitle, empty) = _mode switch
         {
-            PreviewMode.Unlock => "unstub.previewTitle",
-            PreviewMode.Link => "link.previewTitle",
-            PreviewMode.Unlink => "unlink.previewTitle",
-            _ => "review.title"
-        });
-        ReviewSubtitle.Text = L.Text(_mode switch
-        {
-            PreviewMode.Unlock => "unstub.previewSubtitle",
-            PreviewMode.Link => "link.previewSubtitle",
-            PreviewMode.Unlink => "unlink.previewSubtitle",
-            _ => "review.subtitle"
-        });
-
-        PreviewModeButton.Content = L.Text(_mode switch
-        {
-            PreviewMode.Clean => "unstub.previewTitle",
-            PreviewMode.Unlock => "link.previewTitle",
-            PreviewMode.Link => "unlink.previewTitle",
-            _ => "review.previewAction"
-        });
+            PreviewMode.Unlock => ("unstub.previewTitle", "unstub.previewSubtitle", "link.previewTitle", "unstub.empty"),
+            PreviewMode.Link => ("link.previewTitle", "link.previewSubtitle", "unlink.previewTitle", "link.empty"),
+            PreviewMode.Unlink => ("unlink.previewTitle", "unlink.previewSubtitle", "review.previewAction", "unlink.empty"),
+            _ => ("review.title", "review.subtitle", "unstub.previewTitle", "review.empty")
+        };
+        ReviewTitle.Text = L.Text(title);
+        ReviewSubtitle.Text = L.Text(subtitle);
+        PreviewModeButton.Content = L.Text(nextTitle);
         PreviewModeButton.Visibility = !_state.Busy && _state.Selected is not null ? Visibility.Visible : Visibility.Collapsed;
 
         var unlock = _mode == PreviewMode.Unlock;
@@ -564,15 +388,13 @@ public sealed partial class MainPage : Page
         EmptyPanel.Visibility = !_state.Busy && _state.Installs.Count > 0 && _state.Rules.Count == 0
             ? Visibility.Visible
             : Visibility.Collapsed;
-    }
-
-    private void ShowEmpty(string msgKey, string? actionKey)
-    {
-        _emptyMsgKey = msgKey;
-        _emptyActionKey = actionKey;
-        EmptyMsg.Text = L.Text(msgKey);
-        EmptyButton.Content = actionKey is null ? null : L.Text(actionKey);
-        EmptyButton.Visibility = actionKey is null ? Visibility.Collapsed : Visibility.Visible;
+        if (EmptyPanel.Visibility == Visibility.Visible)
+        {
+            var picked = _state.Selected is not null;
+            EmptyMsg.Text = L.Text(picked ? _previewError ?? empty : "install.pick");
+            EmptyButton.Content = L.Text("review.refresh");
+            EmptyButton.Visibility = picked ? Visibility.Visible : Visibility.Collapsed;
+        }
     }
 
     private static string FormatFailures(ProtocolData.Failure[] failures)
@@ -584,15 +406,31 @@ public sealed partial class MainPage : Page
 
     private void UpdateSummary()
     {
-        var total = _state.Rules.Sum(r => r.Files.Count);
-        var selected = total == 0 ? 0 : _state.SelectedCount;
+        var total = 0;
+        var selected = 0;
+        long totalBytes = 0;
+        long selectedBytes = 0;
+        checked
+        {
+            foreach (var group in _state.Rules)
+            {
+                total += group.Files.Count;
+                foreach (var file in group.Files)
+                {
+                    totalBytes += file.Size;
+                    if (!file.Selected) continue;
+                    selected++;
+                    selectedBytes += file.Size;
+                }
+            }
+        }
+
         SelectAll.IsChecked = selected == 0 ? false : selected == total ? true : null;
         SummaryText.Text = total == 0
             ? ""
             : L.Format("rules.selectionSummary",
                 selected, total,
-                Utils.FormatBytes(_state.SelectedBytes),
-                Utils.FormatBytes(_state.Rules.Sum(r => r.Files.Sum(f => f.Size))));
+                FileItem.FormatBytes(selectedBytes), FileItem.FormatBytes(totalBytes));
         LockButton.IsEnabled = DeleteButton.IsEnabled = LinkButton.IsEnabled =
             !_state.Busy && selected > 0;
     }
