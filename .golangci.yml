@@ -84,15 +84,11 @@ linters:
 
   exclusions:
     rules:
-      - path: ^internal/cleaner/workflow\.go$
+      - path: ^(cmd/genshin-cleaner/main|internal/cleaner/workflow|internal/game/discovery)\.go$
         linters:
           - maintidx
-        source: ^func scanRules\(
-      - path: ^internal/game/discovery\.go$
-        linters:
-          - gosmopolitan
-        text: string literal contains rune in Han script
-      - path: ^internal/cleaner/sync\.go$
+        source: ^func (main|Run|Discover)\(
+      - path: ^internal/(game/discovery|cleaner/workflow)\.go$
         linters:
           - gosmopolitan
         text: string literal contains rune in Han script
@@ -105,25 +101,20 @@ linters:
         linters:
           - gosec
         text: '^G304:'
-      - path: ^internal/cleaner[/\\]manifest\.go$
+      - path: ^internal/cleaner/workflow\.go$
         linters:
           - gosec
-        text: '^(G122|G304|G401|G501|G703):'
-      - path: ^internal/cleaner[/\\]sync\.go$
-        linters:
-          - gosec
-        text: '^(G122|G304|G401|G501|G703):'
-      - path: ^internal/cleaner[/\\]link\.go$
+        text: '^(G401|G501):'
+        source: 'crypto/md5|md5\.Sum\(data\)'
+      - path: ^internal/(cleaner/workflow|storage/storage)\.go$
         linters:
           - gosec
         text: '^G304:'
-      - path: ^internal/cleaner[/\\]tracked\.go$
-        linters:
-          - gosec
-        text: '^G304:'
-      - path: ^internal/cleaner[/\\]sync\.go$
+        source: 'os\.(ReadFile\((path|legacyPath|p|dst)\)|ReadFile\(filepath\.Join\(home, "AppData", "LocalLow", "miHoYo", name, "info\.txt"\)\)|Open\((src|p)\))'
+      - path: ^internal/cleaner/workflow\.go$
         linters:
           - nilerr
+        source: '^\s*return nil$'
 
 run:
   concurrency: 4

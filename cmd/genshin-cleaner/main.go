@@ -36,6 +36,7 @@ func main() {
 	const actionList cleaner.Action = "list"
 
 	var emittedExitCode int
+
 	runCommand := func(cmd *cobra.Command, action cleaner.Action, stage, msg string) error {
 		jsonMode, _ := cmd.Flags().GetBool("json")
 		output, _ := cmd.Flags().GetString("output")
@@ -170,11 +171,14 @@ func main() {
 
 			if res.Data != nil && res.Data.failed != nil {
 				failures := []failure{}
+
 				var walk func(error)
+
 				walk = func(err error) {
 					if err == nil {
 						return
 					}
+
 					if joined, ok := err.(interface{ Unwrap() []error }); ok {
 						for _, inner := range joined.Unwrap() {
 							walk(inner)
@@ -184,6 +188,7 @@ func main() {
 					}
 
 					f := failure{Reason: err.Error()}
+
 					var pe *cleaner.PathError
 					if errors.As(err, &pe) {
 						f.Path = pe.Path
@@ -193,6 +198,7 @@ func main() {
 							f.Path = fpe.Path
 						}
 					}
+
 					failures = append(failures, f)
 				}
 				walk(res.Data.failed)
@@ -390,12 +396,14 @@ func main() {
 			}
 
 			data.totals = &totals{report.TotalItems, report.TotalBytes}
+
 			data.Stage = stage
 			if action.Mutates() {
 				data.mutationData = &mutationData{report.DoneItems, report.FreedBytes}
 			} else {
 				data.Rules = report.Rules
 			}
+
 			if report.StubbedInstead > 0 {
 				msg = fmt.Sprintf("%s (%d manifest-tracked media file(s) stubbed instead of deleted)", msg, report.StubbedInstead)
 			}

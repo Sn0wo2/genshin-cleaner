@@ -46,6 +46,8 @@ func (a Action) Mutates() bool {
 	switch a {
 	case Delete, Stub, Unstub, Link, Unlink:
 		return true
+	case Dry, Stubs, Linked:
+		return false
 	default:
 		return false
 	}
@@ -219,6 +221,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 					if d.IsDir() {
 						return nil
 					}
+
 					if name := strings.ToLower(d.Name()); name == storage.LockFileName ||
 						name == storage.LegacyLinkFile || name == "stubs.json" ||
 						strings.HasPrefix(name, ".lock-") || strings.HasPrefix(name, ".manifest-") {
@@ -458,6 +461,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 
 				return rel == "persistent/downloaderror.log" || strings.HasSuffix(rel, ".tmp") || strings.HasSuffix(rel, ".bak")
 			})
+
 			rootEntries, err := os.ReadDir(g.Root)
 			if err != nil {
 				errs = errors.Join(errs, err)
@@ -595,6 +599,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 				selected = true
 
 				_, isLinked := linked[strings.ToLower(filepath.Clean(p))]
+
 				info, err := stat(p)
 				if err != nil {
 					if action == Linked {
@@ -651,23 +656,32 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 			out = append(out, Rule{ID: r.ID, Params: r.Params, Targets: targets})
 		}
 
-		var recorded Rule
-		var paths []string
+		var (
+			recorded Rule
+			paths    []string
+		)
+
 		switch action {
 		case Stubs, Unstub:
 			var err error
+
 			paths, err = stubbedPaths(g)
+
 			failed = errors.Join(failed, err)
 			if err != nil {
 				paths = nil
 			}
+
 			recorded.ID = "stubbedIndex"
 		case Linked, Unlink:
 			paths = slices.Sorted(maps.Values(linked))
 			recorded.ID = "linkedMissing"
+		case Dry, Delete, Stub, Link:
 		}
+
 		if len(paths) > 0 {
 			covered := make(map[string]struct{}, count)
+
 			for _, r := range out {
 				for _, t := range r.Targets {
 					covered[strings.ToLower(filepath.Clean(t.Path))] = struct{}{}
@@ -675,11 +689,14 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 			}
 
 			missing := false
+
 			for _, p := range paths {
 				if _, ok := covered[strings.ToLower(filepath.Clean(p))]; ok {
 					continue
 				}
+
 				missing = true
+
 				if sel != nil {
 					matches := func(v string) bool { return strings.EqualFold(v, p) }
 					if (sel.Keep != nil && !slices.ContainsFunc(*sel.Keep, matches)) ||
@@ -687,8 +704,10 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 						continue
 					}
 				}
+
 				recorded.Targets = append(recorded.Targets, Target{Path: p})
 			}
+
 			if missing {
 				out = append(out, recorded)
 				count += len(recorded.Targets)
@@ -753,6 +772,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 			if strings.Contains(name, ".fufu_orig") || strings.Contains(name, ".backup.") {
 				return nil
 			}
+
 			for _, suffix := range [...]string{".bak", ".orig", ".tmp", ".backup", ".old", "~"} {
 				if strings.HasSuffix(name, suffix) {
 					return nil
@@ -912,12 +932,15 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 			}
 
 			var err error
+
 			isTracked := false
+
 			switch action {
 			case Delete, Stub:
 				if action == Delete && len(tracked) != 0 {
 					_, isTracked = tracked[strings.ToLower(filepath.Clean(t.Path))]
 				}
+
 				if action == Stub || isTracked {
 					err = stubFile(t.Path)
 				} else {
@@ -938,12 +961,15 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 			}
 
 			done++
+
 			if action == Delete || action == Stub {
 				freed += *t.SizeBytes
 			}
+
 			if isTracked {
 				stubbedInstead++
 			}
+
 			if action != Unlink || t.SizeBytes != nil {
 				notify(true, done, filesTotal, freed, bytesTotal)
 			}
@@ -1068,6 +1094,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 		if err == nil {
 			err = os.Rename(tmpName, path)
 		}
+
 		if err != nil {
 			_ = os.Remove(tmpName)
 		}
@@ -1192,8 +1219,11 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 				path string
 				size int64
 			}
-			var planned []job
-			var total int64
+
+			var (
+				planned []job
+				total   int64
+			)
 
 			for _, p := range paths {
 				info, err := os.Stat(p)
@@ -1208,6 +1238,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 				}
 
 				rel := storage.GameRelative(g, p)
+
 				key := strings.ToLower(rel)
 				if _, ok := recorded[key]; !ok {
 					recorded[key] = struct{}{}
@@ -1224,8 +1255,10 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 				return res, err
 			}
 
-			var doneFiles int
-			var doneBytes int64
+			var (
+				doneFiles int
+				doneBytes int64
+			)
 
 			linkFile := func(g game.Game, library, p string, size int64, hook func(int64)) (already bool, moved int64, err error) {
 				_ = (utils.ACL{}).ClearReadOnly(p)
@@ -1233,11 +1266,13 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 				libPath := storage.LibraryPath(g, library, p)
 
 				libInfo, libErr := os.Lstat(libPath)
+
 				created := errors.Is(libErr, fs.ErrNotExist)
 				if libErr != nil {
 					if !created {
 						return false, 0, libErr
 					}
+
 					if err := os.MkdirAll(filepath.Dir(libPath), 0o750); err != nil {
 						return false, 0, err
 					}
@@ -1282,6 +1317,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 					if err := copyOver(p, libPath, hook); err != nil {
 						return false, 0, err
 					}
+
 					moved = size
 				} else {
 					if libInfo.Mode()&fs.ModeSymlink != 0 || !libInfo.Mode().IsRegular() {
@@ -1320,6 +1356,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 					if created {
 						_ = os.Remove(libPath)
 					}
+
 					return false, 0, err
 				}
 
@@ -1327,9 +1364,11 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 					if rerr := copyOver(libPath, p, hook); rerr != nil {
 						return false, 0, errors.Join(err, fmt.Errorf("restore failed, library copy kept at %s: %w", libPath, rerr))
 					}
+
 					if created {
 						_ = os.Remove(libPath)
 					}
+
 					return false, 0, err
 				}
 
@@ -1338,6 +1377,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 
 			for _, j := range planned {
 				p := j.path
+
 				info, err := os.Stat(p)
 				if err != nil {
 					errs = errors.Join(errs, fmt.Errorf("%s: %w", p, err))
@@ -1424,6 +1464,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 			}
 
 			jobs := make([]job, 0, len(paths))
+
 			var total int64
 
 			for _, p := range paths {
@@ -1467,7 +1508,6 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 
 						return false, false, fmt.Errorf("library copy unreadable: %w", serr)
 					}
-
 				} else if !linkedTo(gamePath, libPath) {
 					return false, true, nil
 				}
@@ -1515,6 +1555,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 				}
 
 				err = moveBack(libPath, gamePath, libRoot, hook)
+
 				return err == nil, false, err
 			}
 
@@ -1545,6 +1586,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 
 					unlinked = append(unlinked, j.game)
 				}
+
 				if moved || stale {
 					dropped[strings.ToLower(j.rel)] = struct{}{}
 				}
@@ -1593,6 +1635,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 			}
 
 			var changed int
+
 			found, err := manifests(g)
 			errs := errors.Join(err)
 
@@ -1674,6 +1717,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 					cur = result
 					changed++
 				}
+
 				if err := updateBaseHash(g, path, cur); err != nil {
 					errs = errors.Join(errs, err)
 				}
@@ -1834,6 +1878,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 						}
 
 						remove(p, info.Size())
+
 						return nil
 					})
 
@@ -1898,10 +1943,14 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 						if !errors.Is(err, fs.ErrNotExist) {
 							return err
 						}
+
 						prev = nil
 					}
+
 					positions := make(map[string]int)
+
 					var originals [][]byte
+
 					for _, source := range [][]byte{prev, data} {
 						forEachBackupEntry(source, func(key string, line []byte) {
 							if index, ok := positions[key]; ok {
@@ -1912,6 +1961,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 							}
 						})
 					}
+
 					if len(originals) == 0 {
 						return nil
 					}
@@ -2092,6 +2142,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 					}
 
 					value, source := revisionFromInfo(g), "info.txt"
+
 					best, err := strconv.ParseInt(value, 10, 64)
 					if err != nil {
 						value, source = "", ""

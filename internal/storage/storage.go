@@ -62,6 +62,7 @@ func LoadLock(g game.Game) (*Lock, error) {
 	st := &Lock{g: g}
 
 	path := LockPath(g)
+
 	data, err := os.ReadFile(path)
 	switch {
 	case err == nil:
@@ -78,9 +79,11 @@ func LoadLock(g game.Game) (*Lock, error) {
 		if file.Schema != 0 && file.Schema != 1 {
 			return nil, fmt.Errorf("%s: unsupported lock file version %d", path, file.Schema)
 		}
+
 		st.games = file.Games
 	case errors.Is(err, fs.ErrNotExist):
 		legacyPath := filepath.Join(BackupRoot(g), LegacyLinkFile)
+
 		legacyData, err := os.ReadFile(legacyPath)
 		if err == nil {
 			var legacy struct {
@@ -90,11 +93,13 @@ func LoadLock(g game.Game) (*Lock, error) {
 			if json.Unmarshal(legacyData, &legacy) != nil || legacy.Library == "" {
 				return nil, fmt.Errorf("%s: invalid link state", legacyPath)
 			}
+
 			key := legacy.Version
 			if key == "" || key == "." || key == ".." || strings.ContainsAny(key, `/\:`) ||
 				strings.ContainsFunc(key, func(r rune) bool { return r < 0x20 || strings.ContainsRune(`<>",|?*`, r) }) {
 				key = g.Ver
 			}
+
 			st.games = map[string]*GameLock{key: &legacy.GameLock}
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
@@ -176,6 +181,7 @@ func (s *Lock) Save() error {
 	if err == nil {
 		err = os.Rename(tmpName, path)
 	}
+
 	if err != nil {
 		_ = os.Remove(tmpName)
 

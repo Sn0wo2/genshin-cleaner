@@ -70,7 +70,7 @@ func Discover(root string, warn func(error)) ([]Game, error) {
 
 		if ver := config["game_version"]; ver != "" && ver != "." && ver != ".." &&
 			!strings.ContainsFunc(ver, func(r rune) bool {
-				return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '.' || r == '_' || r == '-')
+				return (r < '0' || r > '9') && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && r != '.' && r != '_' && r != '-'
 			}) {
 			g.Ver = ver
 		}
@@ -286,6 +286,7 @@ func Running() (bool, error) {
 
 	for {
 		name := strings.ReplaceAll(strings.ToLower(windows.UTF16ToString(entry.ExeFile[:])), " ", "")
+
 		base := strings.TrimSuffix(name, ".exe")
 		if base == "yuanshen" || base == "genshinimpact" {
 			return true, nil
