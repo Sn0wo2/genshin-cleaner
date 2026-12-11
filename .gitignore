@@ -33,4 +33,4 @@ go.work.sum
 .vscode/
 
 /dist/
-/rsrc_windows_*.syso
+/cmd/genshin-cleaner/rsrc_windows_*.syso

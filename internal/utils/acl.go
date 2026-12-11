@@ -1,4 +1,4 @@
-package win
+package utils
 
 import (
 	"path/filepath"
@@ -6,7 +6,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func ClearReadOnly(path string) error {
+type ACL struct{}
+
+func (ACL) ClearReadOnly(path string) error {
 	ptr := windows.StringToUTF16Ptr(path)
 
 	attrs, err := windows.GetFileAttributes(ptr)
@@ -18,8 +20,6 @@ func ClearReadOnly(path string) error {
 		return nil
 	}
 
-	// Re-read right before writing so attributes changed in between are
-	// kept instead of being clobbered by the stale bitmap.
 	if fresh, ferr := windows.GetFileAttributes(ptr); ferr == nil {
 		attrs = fresh
 	}
@@ -27,7 +27,7 @@ func ClearReadOnly(path string) error {
 	return windows.SetFileAttributes(ptr, attrs&^windows.FILE_ATTRIBUTE_READONLY)
 }
 
-func SetReadOnly(path string) error {
+func (ACL) SetReadOnly(path string) error {
 	ptr := windows.StringToUTF16Ptr(path)
 
 	attrs, err := windows.GetFileAttributes(ptr)
@@ -42,12 +42,7 @@ func SetReadOnly(path string) error {
 	return windows.SetFileAttributes(ptr, attrs|windows.FILE_ATTRIBUTE_READONLY)
 }
 
-// NormalizeDACL re-applies the parent directory's DACL to the file with
-// inheritance re-enabled, the documented way to refresh copied or locked
-// files. A NULL parent DACL grants everyone full control, so it is not
-// submitted: the target keeps its own DACL instead of losing its
-// restrictions.
-func NormalizeDACL(path string) error {
+func (ACL) NormalizeDACL(path string) error {
 	parent, err := windows.GetNamedSecurityInfo(filepath.Dir(path), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		return err

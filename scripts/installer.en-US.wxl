@@ -1,0 +1,17 @@
+<WixLocalization Culture="en-US" Codepage="1252" xmlns="http://wixtoolset.org/schemas/v4/wxl">
+    <String Id="DowngradeErrorMessage" Value="A newer version of [ProductName] is already installed." />
+    <String Id="BlockUserScopeError" Value="A machine-wide installation of [ProductName] was detected. Uninstall it first, or choose &quot;All users&quot; to upgrade." />
+    <String Id="BlockMachineScopeError" Value="A per-user installation of [ProductName] was detected. Uninstall it first, or choose &quot;Just me&quot; to upgrade." />
+    <String Id="InstallScopePerUserDescription" Value="Creates shortcuts for the current user only; no administrator rights required." />
+    <String Id="InstallScopePerMachineDescription" Value="Creates shortcuts for all users; administrator rights are required during installation." />
+    <String Id="InstallScopeMachineConflict" Value="A machine-wide version is already installed. Uninstall it first, or choose &quot;All users&quot; to upgrade." />
+    <String Id="InstallScopeUserConflict" Value="A per-user version is already installed. Uninstall it first, or choose &quot;Just me&quot; to upgrade." />
+    <String Id="InstallOptionsDescription" Value="Select the additional setup options to enable." />
+    <String Id="InstallOptionsDesktopShortcut" Value="Create a desktop shortcut (&amp;D)" />
+    <String Id="InstallOptionsDesktopShortcutDescription" Value="Creates a genshin-cleaner shortcut on the current user's desktop." />
+    <String Id="InstallOptionsAddToPath" Value="Add the install folder to PATH (&amp;P)" />
+    <String Id="InstallOptionsAddToPathDescription" Value="Adds the folder containing genshin-cleaner.exe to the current user's or the system PATH, depending on the install scope." />
+    <String Id="FeatureDesktopShortcut" Value="Desktop shortcut" />
+    <String Id="FeatureAddToPath" Value="Add to PATH" />
+    <String Id="ShortcutDescription" Value="Clean up removable Genshin Impact resources" />
+</WixLocalization>

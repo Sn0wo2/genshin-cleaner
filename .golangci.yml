@@ -84,11 +84,11 @@ linters:
 
   exclusions:
     rules:
-      - path: ^internal/backend/run\.go$
+      - path: ^internal/cleaner/workflow\.go$
         linters:
           - maintidx
-        source: ^func run\(
-      - path: ^internal/backend/discover\.go$
+        source: ^func scanRules\(
+      - path: ^internal/game/discovery\.go$
         linters:
           - gosmopolitan
         text: string literal contains rune in Han script
@@ -96,12 +96,12 @@ linters:
         linters:
           - gosmopolitan
         text: string literal contains rune in Han script
-      - path: ^internal/backend/discover\.go$
+      - path: ^internal/game/discovery\.go$
         linters:
           - gosec
         text: '^G304:'
         source: 'os.ReadFile\(filepath.Join\(miHoYoDir, entry, "output_log.txt"\)\)'
-      - path: ^internal/backend/run\.go$
+      - path: ^cmd/genshin-cleaner/main\.go$
         linters:
           - gosec
         text: '^G304:'

@@ -10,6 +10,10 @@ const XAML_MUI_FILES = new Set([
   "microsoft.ui.xaml.phone.dll.mui",
 ])
 const DEFAULT_CULTURES = new Set(["en-us", "zh-cn"])
+const INSTALLER_CULTURES = [
+  { culture: "zh-CN", suffix: "" },
+  { culture: "en-US", suffix: "-en-US" },
+]
 
 function main() {
   const { values, positionals } = parseArgs({
@@ -29,7 +33,7 @@ function main() {
   }
 
   const ROOT = path.resolve(__dirname, "..")
-  const installer = readFileSync(path.join(ROOT, "installer.wxs"), "utf8")
+  const installer = readFileSync(path.join(__dirname, "installer.wxs"), "utf8")
   const defaultVersion = installer.match(/<Package\b[^>]*?\bVersion="([^"]+)"/)?.[1]
   if (!defaultVersion) throw new Error("Could not read the WiX package version")
 
@@ -99,9 +103,6 @@ function main() {
   splitXamlMui(PUBLISH, xamlMui)
 
   if (MSI !== null) {
-    mkdirSync(path.dirname(MSI), { recursive: true })
-    rmSync(MSI, { force: true })
-    rmSync(path.join(path.dirname(MSI), `${path.basename(MSI, path.extname(MSI))}.wixpdb`), { force: true })
     let replacements = 0
     const patched = installer.replace(/(<Package\b[^>]*?\bVersion=")[^"]+(")/, (whole, prefix, suffix) => {
       replacements += 1
@@ -111,21 +112,39 @@ function main() {
     const tempInstaller = path.join(ROOT, `.installer-${randomUUID()}.wxs`)
     writeFileSync(tempInstaller, patched, "utf8")
     try {
-      run("wix", [
-        "build", "-nologo", "-arch", arch.toLowerCase(), "-culture", "zh-CN",
-        "-ext", "WixToolset.UI.wixext/7.0.1",
-        "-d", `PUBLISH=${PUBLISH}`, "-o", MSI, tempInstaller,
-      ], { cwd: ROOT })
+      for (const { culture, suffix } of INSTALLER_CULTURES) {
+        const localization = path.join(__dirname, `installer.${culture}.wxl`)
+        if (!existsSync(localization)) throw new Error(`Missing installer localization: ${localization}`)
+        const output = localizedMsiPath(MSI, suffix)
+        mkdirSync(path.dirname(output), { recursive: true })
+        rmSync(output, { force: true })
+        rmSync(path.join(path.dirname(output), `${path.basename(output, path.extname(output))}.wixpdb`), { force: true })
+        run("wix", [
+          "build", "-nologo", "-arch", arch.toLowerCase(), "-culture", culture,
+          "-loc", localization,
+          "-ext", "WixToolset.UI.wixext/7.0.1",
+          "-d", `PUBLISH=${PUBLISH}`, "-o", output, tempInstaller,
+        ], { cwd: ROOT })
+        console.log(output)
+      }
     } finally {
       unlinkSync(tempInstaller)
     }
-    console.log(MSI)
   }
 
   if (PORTABLE !== null) {
     zipPublish(PUBLISH, PORTABLE)
     console.log(PORTABLE)
   }
+}
+
+function localizedMsiPath(msi, suffix) {
+  if (!suffix) return msi
+  const ext = path.extname(msi)
+  const base = path.basename(msi, ext)
+  const arch = base.match(/-(x86|x64|arm64)$/i)
+  const localized = arch ? `${base.slice(0, arch.index)}${suffix}${arch[0]}` : `${base}${suffix}`
+  return path.join(path.dirname(msi), `${localized}${ext}`)
 }
 
 function collectXamlMui(publish) {

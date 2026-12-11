@@ -2,6 +2,7 @@ version: 2
 
 builds:
   - id: backend
+    main: ./cmd/genshin-cleaner
     binary: genshin-cleaner-backend
     env:
       - CGO_ENABLED=0
@@ -14,18 +15,18 @@ builds:
       - -mod=readonly
       - -trimpath
     ldflags:
-      - -s -w -X github.com/Sn0wo2/genshin-cleaner/internal/backend.buildVersion={{.Version}}
+      - -s -w -X main.buildVersion={{.Version}}
     hooks:
       post:
-        - '{{ if eq .Arch "amd64" }}node UI/pack.js x64 --version "{{ .Version }}" --output "dist/Installer/genshin-cleaner-{{ .Version }}-x64.msi" --portable "dist/Portable/genshin-cleaner-{{ .Version }}-portable-x64.zip" --languages "dist/Portable/genshin-cleaner-{{ .Version }}-languages-x64.zip"{{ end }}'
-        - '{{ if eq .Arch "amd64" }}node UI/pack.js x86 --version "{{ .Version }}" --output "dist/Installer/genshin-cleaner-{{ .Version }}-x86.msi" --portable "dist/Portable/genshin-cleaner-{{ .Version }}-portable-x86.zip" --languages "dist/Portable/genshin-cleaner-{{ .Version }}-languages-x86.zip"{{ end }}'
-        - '{{ if eq .Arch "amd64" }}node UI/pack.js x64 --version "{{ .Version }}" --self-contained false --output "dist/Installer/genshin-cleaner-{{ .Version }}-lite-x64.msi" --portable "dist/Portable/genshin-cleaner-{{ .Version }}-portable-lite-x64.zip"{{ end }}'
-        - '{{ if eq .Arch "amd64" }}node UI/pack.js x86 --version "{{ .Version }}" --self-contained false --output "dist/Installer/genshin-cleaner-{{ .Version }}-lite-x86.msi" --portable "dist/Portable/genshin-cleaner-{{ .Version }}-portable-lite-x86.zip"{{ end }}'
+        - '{{ if eq .Arch "amd64" }}node scripts/pack.js x64 --version "{{ .Version }}" --output "dist/Installer/genshin-cleaner-{{ .Version }}-x64.msi" --portable "dist/Portable/genshin-cleaner-{{ .Version }}-portable-x64.zip" --languages "dist/Portable/genshin-cleaner-{{ .Version }}-languages-x64.zip"{{ end }}'
+        - '{{ if eq .Arch "amd64" }}node scripts/pack.js x86 --version "{{ .Version }}" --output "dist/Installer/genshin-cleaner-{{ .Version }}-x86.msi" --portable "dist/Portable/genshin-cleaner-{{ .Version }}-portable-x86.zip" --languages "dist/Portable/genshin-cleaner-{{ .Version }}-languages-x86.zip"{{ end }}'
+        - '{{ if eq .Arch "amd64" }}node scripts/pack.js x64 --version "{{ .Version }}" --self-contained false --output "dist/Installer/genshin-cleaner-{{ .Version }}-lite-x64.msi" --portable "dist/Portable/genshin-cleaner-{{ .Version }}-portable-lite-x64.zip"{{ end }}'
+        - '{{ if eq .Arch "amd64" }}node scripts/pack.js x86 --version "{{ .Version }}" --self-contained false --output "dist/Installer/genshin-cleaner-{{ .Version }}-lite-x86.msi" --portable "dist/Portable/genshin-cleaner-{{ .Version }}-portable-lite-x86.zip"{{ end }}'
 
 before:
   hooks:
-    - go tool rsrc -arch amd64 -manifest backend.manifest -o rsrc_windows_amd64.syso
-    - go tool rsrc -arch 386 -manifest backend.manifest -o rsrc_windows_386.syso
+    - go tool rsrc -arch amd64 -manifest backend.manifest -o cmd/genshin-cleaner/rsrc_windows_amd64.syso
+    - go tool rsrc -arch 386 -manifest backend.manifest -o cmd/genshin-cleaner/rsrc_windows_386.syso
 
 archives:
   - formats: [zip]

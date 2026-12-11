@@ -17,7 +17,6 @@ const (
 	BackupDir      = "genshin-cleaner-backup"
 	LockFileName   = "lock.json"
 	LegacyLinkFile = "links.json"
-	stateSchema    = 1
 )
 
 func BackupRoot(g game.Game) string {
@@ -36,10 +35,6 @@ func LockPath(g game.Game) string {
 	return filepath.Join(BackupRoot(g), LockFileName)
 }
 
-func legacyLinkPath(g game.Game) string {
-	return filepath.Join(BackupRoot(g), LegacyLinkFile)
-}
-
 func GameRelative(g game.Game, p string) string {
 	rel, err := filepath.Rel(g.Root, p)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -53,133 +48,97 @@ func LibraryPath(g game.Game, library, p string) string {
 	return filepath.Join(library, filepath.FromSlash(GameRelative(g, p)))
 }
 
-// GameLock is the per-game-version section of the unified lock file (lock.json).
-// Library and Links hold the link ownership that cannot be inferred safely from
-// the game files. Slash-separated paths relative to the game root, original
-// case preserved.
 type GameLock struct {
 	Library string   `json:"library,omitempty"`
 	Links   []string `json:"links,omitempty"`
 }
 
-// Lock is the unified mapping file <root>/genshin-cleaner-backup/lock.json.
-// It records resource-library links; manifest backups stay in regular files
-// beside it.
 type Lock struct {
-	file *lockFile
-	g    game.Game
+	g     game.Game
+	games map[string]*GameLock
 }
 
-type lockFile struct {
-	Schema int                  `json:"version"`
-	Games  map[string]*GameLock `json:"games"`
-}
-
-// LoadLock reads the lock file for the game. A missing file yields an empty
-// section; a damaged file is an error, never silently dropped. A legacy
-// links.json is still read when lock.json is absent so existing link ownership
-// is not orphaned.
 func LoadLock(g game.Game) (*Lock, error) {
-	st := &Lock{file: &lockFile{Schema: stateSchema}, g: g}
+	st := &Lock{g: g}
 
-	data, err := os.ReadFile(LockPath(g))
+	path := LockPath(g)
+	data, err := os.ReadFile(path)
 	switch {
 	case err == nil:
-		// Tolerate editors that write a byte order mark (e.g. Notepad).
 		data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 
-		if json.Unmarshal(data, st.file) != nil || st.file.Games == nil {
-			return nil, fmt.Errorf("%s: invalid lock file", LockPath(g))
+		var file struct {
+			Schema int                  `json:"version"`
+			Games  map[string]*GameLock `json:"games"`
+		}
+		if json.Unmarshal(data, &file) != nil || file.Games == nil {
+			return nil, fmt.Errorf("%s: invalid lock file", path)
 		}
 
-		if st.file.Schema != 0 && st.file.Schema != stateSchema {
-			return nil, fmt.Errorf("%s: unsupported lock file version %d", LockPath(g), st.file.Schema)
+		if file.Schema != 0 && file.Schema != 1 {
+			return nil, fmt.Errorf("%s: unsupported lock file version %d", path, file.Schema)
 		}
+		st.games = file.Games
 	case errors.Is(err, fs.ErrNotExist):
-		legacy, legacyVer, lerr := loadLegacyLinks(g)
-		if lerr != nil && !errors.Is(lerr, fs.ErrNotExist) {
-			return nil, lerr
-		}
-
-		if legacy != nil {
-			key := legacyVer
-			if key == "" || !validLockSectionKey(key) {
+		legacyPath := filepath.Join(BackupRoot(g), LegacyLinkFile)
+		legacyData, err := os.ReadFile(legacyPath)
+		if err == nil {
+			var legacy struct {
+				Version string `json:"version"`
+				GameLock
+			}
+			if json.Unmarshal(legacyData, &legacy) != nil || legacy.Library == "" {
+				return nil, fmt.Errorf("%s: invalid link state", legacyPath)
+			}
+			key := legacy.Version
+			if key == "" || key == "." || key == ".." || strings.ContainsAny(key, `/\:`) ||
+				strings.ContainsFunc(key, func(r rune) bool { return r < 0x20 || strings.ContainsRune(`<>",|?*`, r) }) {
 				key = g.Ver
 			}
-
-			st.file.Games = map[string]*GameLock{key: legacy}
+			st.games = map[string]*GameLock{key: &legacy.GameLock}
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
 		}
 	default:
 		return nil, err
 	}
 
-	if st.file.Games == nil {
-		st.file.Games = map[string]*GameLock{}
+	if st.games == nil {
+		st.games = map[string]*GameLock{}
 	}
 
-	// A hand-edited file may carry null sections; drop them instead of
-	// handing nil to callers that dereference the fields.
-	for ver, sec := range st.file.Games {
+	for ver, sec := range st.games {
 		if sec == nil {
-			delete(st.file.Games, ver)
+			delete(st.games, ver)
 		}
 	}
 
 	return st, nil
 }
 
-// validLockSectionKey mirrors the version directory name rules: a section key
-// becomes a directory component for backups, so it must stay a plain name.
-func validLockSectionKey(v string) bool {
-	return v != "." && v != ".." && !strings.ContainsAny(v, `/\:`) && !strings.ContainsFunc(v, func(r rune) bool {
-		return r < 0x20 || strings.ContainsRune(`<>",|?*`, r)
-	})
-}
-
-func loadLegacyLinks(g game.Game) (*GameLock, string, error) {
-	data, err := os.ReadFile(legacyLinkPath(g))
-	if err != nil {
-		return nil, "", err
-	}
-
-	var legacy struct {
-		Version string   `json:"version"`
-		Library string   `json:"library"`
-		Links   []string `json:"links"`
-	}
-	if json.Unmarshal(data, &legacy) != nil || legacy.Library == "" {
-		return nil, "", fmt.Errorf("%s: invalid link state", legacyLinkPath(g))
-	}
-
-	return &GameLock{Library: legacy.Library, Links: legacy.Links}, legacy.Version, nil
-}
-
-// Game returns the section for the loaded game version, creating it if
-// needed.
 func (s *Lock) Game() *GameLock {
-	sec, ok := s.file.Games[s.g.Ver]
+	sec, ok := s.games[s.g.Ver]
 	if !ok {
 		sec = &GameLock{}
-		s.file.Games[s.g.Ver] = sec
+		s.games[s.g.Ver] = sec
 	}
 
 	return sec
 }
 
-// All returns every version section, for bookkeeping that spans game
-// version upgrades.
 func (s *Lock) All() map[string]*GameLock {
-	return s.file.Games
+	return s.games
 }
 
-// Save publishes the lock file atomically and drops links.json once its state
-// is safely in lock.json. An empty file is removed outright: a game directory
-// with nothing recorded carries no state.
 func (s *Lock) Save() error {
-	s.prune()
+	for ver, sec := range s.games {
+		if sec == nil || (sec.Library == "" && len(sec.Links) == 0) {
+			delete(s.games, ver)
+		}
+	}
 
 	path := LockPath(s.g)
-	if len(s.file.Games) == 0 {
+	if len(s.games) == 0 {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
@@ -187,9 +146,10 @@ func (s *Lock) Save() error {
 		return nil
 	}
 
-	s.file.Schema = stateSchema
-
-	data, err := json.MarshalIndent(s.file, "", "  ")
+	data, err := json.MarshalIndent(struct {
+		Schema int                  `json:"version"`
+		Games  map[string]*GameLock `json:"games"`
+	}{Schema: 1, Games: s.games}, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -212,27 +172,17 @@ func (s *Lock) Save() error {
 		return err
 	}
 
-	if err := tmp.Close(); err != nil {
+	err = tmp.Close()
+	if err == nil {
+		err = os.Rename(tmpName, path)
+	}
+	if err != nil {
 		_ = os.Remove(tmpName)
 
 		return err
 	}
 
-	if err := os.Rename(tmpName, path); err != nil {
-		_ = os.Remove(tmpName)
-
-		return err
-	}
-
-	_ = os.Remove(legacyLinkPath(s.g))
+	_ = os.Remove(filepath.Join(BackupRoot(s.g), LegacyLinkFile))
 
 	return nil
-}
-
-func (s *Lock) prune() {
-	for ver, sec := range s.file.Games {
-		if sec == nil || (sec.Library == "" && len(sec.Links) == 0) {
-			delete(s.file.Games, ver)
-		}
-	}
 }

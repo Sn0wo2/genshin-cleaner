@@ -15,11 +15,11 @@ build: export GOOS = windows
 build: export GOARCH = amd64
 build: export CGO_ENABLED = 0
 build:
-	go tool rsrc -arch $(GOARCH) -manifest backend.manifest -o rsrc_windows_$(GOARCH).syso
-	go build -mod=readonly -trimpath -ldflags "-s -w" -o "$(BINARY_NAME)" .
+	go tool rsrc -arch $(GOARCH) -manifest backend.manifest -o cmd/genshin-cleaner/rsrc_windows_$(GOARCH).syso
+	go build -mod=readonly -trimpath -ldflags "-s -w" -o "$(BINARY_NAME)" ./cmd/genshin-cleaner
 
 clean:
-	rm -f "$(BINARY_NAME)" rsrc_windows_*.syso
+	rm -f "$(BINARY_NAME)" cmd/genshin-cleaner/rsrc_windows_*.syso
 
 security:
 	go run golang.org/x/vuln/cmd/govulncheck@latest ./...

@@ -63,12 +63,12 @@
         <CheckEolTargetFramework>false</CheckEolTargetFramework>
     </PropertyGroup>
 
-    <Target Name="GenerateBackendManifest" BeforeTargets="BuildGoBackend" Condition="'$(DesignTimeBuild)' != 'true' AND '$(DotNetBuildPass)' == ''" Inputs="..\backend.manifest" Outputs="..\rsrc_windows_$(GoArch).syso">
-        <Exec Command="go tool rsrc -arch $(GoArch) -manifest backend.manifest -o rsrc_windows_$(GoArch).syso" WorkingDirectory=".."/>
+    <Target Name="GenerateBackendManifest" BeforeTargets="BuildGoBackend" Condition="'$(DesignTimeBuild)' != 'true' AND '$(DotNetBuildPass)' == ''" Inputs="..\backend.manifest" Outputs="..\cmd\genshin-cleaner\rsrc_windows_$(GoArch).syso">
+        <Exec Command="go tool rsrc -arch $(GoArch) -manifest backend.manifest -o cmd/genshin-cleaner/rsrc_windows_$(GoArch).syso" WorkingDirectory=".."/>
     </Target>
 
     <Target Name="BuildGoBackend" BeforeTargets="BeforeBuild" Condition="'$(DesignTimeBuild)' != 'true' AND '$(DotNetBuildPass)' == ''">
-        <Exec Command="go build -mod=readonly -trimpath -ldflags &quot;-s -w -X github.com/Sn0wo2/genshin-cleaner/internal/backend.buildVersion=$(BackendVersion)&quot; -o &quot;$(OutDir)genshin-cleaner-backend.exe&quot; .." EnvironmentVariables="GOOS=windows;GOARCH=$(GoArch);CGO_ENABLED=0"/>
+        <Exec Command="go build -mod=readonly -trimpath -ldflags &quot;-s -w -X main.buildVersion=$(BackendVersion)&quot; -o &quot;$(OutDir)genshin-cleaner-backend.exe&quot; ../cmd/genshin-cleaner" EnvironmentVariables="GOOS=windows;GOARCH=$(GoArch);CGO_ENABLED=0"/>
     </Target>
 
     <Target Name="IncludeBackendInPublish" AfterTargets="ComputeFilesToPublish">

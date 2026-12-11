@@ -1,0 +1,228 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+    <?define RegKey = Software\Me0wo\genshin-cleaner?>
+    <?define UserScope = NOT ALLUSERS OR (ALLUSERS = 2 AND MSIINSTALLPERUSER = 1)?>
+    <?define MachineScope = ALLUSERS = 1 OR (ALLUSERS = 2 AND NOT MSIINSTALLPERUSER)?>
+
+    <Package Name="genshin-cleaner"
+             Manufacturer="Me0wo"
+             Version="1.0.3.0"
+             UpgradeCode="43248bb9-5e7b-4c9c-a093-0ce03f5468af"
+             Scope="perUserOrMachine"
+             Compressed="yes">
+
+        <MajorUpgrade AllowSameVersionUpgrades="yes"
+                      Schedule="afterInstallInitialize"
+                      DowngradeErrorMessage="!(loc.DowngradeErrorMessage)" />
+        <MediaTemplate EmbedCab="yes" />
+
+        <Icon Id="AppIcon" SourceFile="UI\Assets\AppIcon.ico" />
+        <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+        <Property Id="INSTALLFOLDER" Secure="yes" />
+        <Property Id="INSTALLSCOPE" Value="user" Secure="yes" />
+        <Property Id="USERINSTALLFOLDER" Secure="yes">
+            <RegistrySearch Id="PreviousUserFolder" Root="HKCU" Key="$(RegKey)" Name="InstallDir" Type="raw" />
+        </Property>
+        <Property Id="MACHINEINSTALLFOLDER" Secure="yes">
+            <RegistrySearch Id="PreviousMachineFolder" Root="HKLM" Key="$(RegKey)" Name="InstallDir" Type="raw" />
+        </Property>
+        <Property Id="MACHINEINSTALLFOLDER32" Secure="yes">
+            <RegistrySearch Id="PreviousMachineFolder32" Root="HKLM" Key="$(RegKey)" Name="InstallDir" Type="raw" Bitness="always32" />
+        </Property>
+        <Property Id="USERDESKTOPSHORTCUT" Secure="yes">
+            <RegistrySearch Id="PreviousUserDesktopShortcut" Root="HKCU" Key="$(RegKey)" Name="DesktopShortcut" Type="raw" />
+        </Property>
+        <Property Id="MACHINEDESKTOPSHORTCUT" Secure="yes">
+            <RegistrySearch Id="PreviousMachineDesktopShortcut" Root="HKLM" Key="$(RegKey)" Name="DesktopShortcut" Type="raw" />
+        </Property>
+        <Property Id="MACHINEDESKTOPSHORTCUT32" Secure="yes">
+            <RegistrySearch Id="PreviousMachineDesktopShortcut32" Root="HKLM" Key="$(RegKey)" Name="DesktopShortcut" Type="raw" Bitness="always32" />
+        </Property>
+        <Property Id="USERADDTOPATH" Secure="yes">
+            <RegistrySearch Id="PreviousUserAddToPath" Root="HKCU" Key="$(RegKey)" Name="AddToPath" Type="raw" />
+        </Property>
+        <Property Id="MACHINEADDTOPATH" Secure="yes">
+            <RegistrySearch Id="PreviousMachineAddToPath" Root="HKLM" Key="$(RegKey)" Name="AddToPath" Type="raw" />
+        </Property>
+        <Property Id="MACHINEADDTOPATH32" Secure="yes">
+            <RegistrySearch Id="PreviousMachineAddToPath32" Root="HKLM" Key="$(RegKey)" Name="AddToPath" Type="raw" Bitness="always32" />
+        </Property>
+        <Property Id="DESKTOP_SHORTCUT" Secure="yes" />
+        <Property Id="ADD_TO_PATH" Secure="yes" />
+        <Property Id="MACHINEPROGRAMFILES" Secure="yes">
+            <RegistrySearch Id="MachineProgramFiles" Root="HKLM"
+                            Key="Software\Microsoft\Windows\CurrentVersion" Name="ProgramFilesDir" Type="raw" />
+        </Property>
+        <Property Id="INSTALLEDAPPLICATION" Secure="yes">
+            <ComponentSearch Id="InstalledApplication" Guid="7b8c8599-4edd-53d8-839b-4664f30c0cb6" Type="file" />
+        </Property>
+
+        <SetProperty Id="INSTALLSCOPE" Value="machine" Before="AppSearch" Sequence="both" Condition="$(MachineScope)" />
+        <SetProperty Id="CURRENTINSTALLSCOPE" Value="[INSTALLSCOPE]" After="SetINSTALLSCOPE" Sequence="both" />
+        <SetProperty Id="MACHINEINSTALLFOLDER" Action="SetMACHINEINSTALLFOLDER32" Value="[MACHINEINSTALLFOLDER32]" After="AppSearch" Sequence="both" Condition="NOT MACHINEINSTALLFOLDER AND MACHINEINSTALLFOLDER32" />
+        <SetProperty Id="MACHINEINSTALLFOLDER" Value="[INSTALLEDAPPLICATION]" After="SetMACHINEINSTALLFOLDER32" Sequence="both" Condition="NOT MACHINEINSTALLFOLDER AND INSTALLEDAPPLICATION AND NOT USERINSTALLFOLDER" />
+        <SetProperty Id="MACHINEDESKTOPSHORTCUT" Action="SetMachineDesktopShortcut32" Value="[MACHINEDESKTOPSHORTCUT32]" After="SetMACHINEINSTALLFOLDER" Sequence="both" Condition="NOT MACHINEDESKTOPSHORTCUT AND MACHINEDESKTOPSHORTCUT32" />
+        <SetProperty Id="MACHINEADDTOPATH" Action="SetMachineAddToPath32" Value="[MACHINEADDTOPATH32]" After="SetMachineDesktopShortcut32" Sequence="both" Condition="NOT MACHINEADDTOPATH AND MACHINEADDTOPATH32" />
+        <SetProperty Id="INSTALLFOLDER" Action="SetPreviousUserFolder" Value="[USERINSTALLFOLDER]" Before="SetPreviousMachineFolder" Sequence="both" Condition="NOT INSTALLFOLDER AND USERINSTALLFOLDER AND ($(UserScope))" />
+        <SetProperty Id="INSTALLFOLDER" Action="SetPreviousMachineFolder" Value="[MACHINEINSTALLFOLDER]" Before="SetPreviousUserDesktopShortcut" Sequence="both" Condition="NOT INSTALLFOLDER AND MACHINEINSTALLFOLDER AND ($(MachineScope))" />
+        <SetProperty Id="DESKTOP_SHORTCUT" Action="SetPreviousUserDesktopShortcut" Value="[USERDESKTOPSHORTCUT]" Before="SetPreviousMachineDesktopShortcut" Sequence="both" Condition="NOT DESKTOP_SHORTCUT AND USERDESKTOPSHORTCUT AND ($(UserScope))" />
+        <SetProperty Id="DESKTOP_SHORTCUT" Action="SetPreviousMachineDesktopShortcut" Value="[MACHINEDESKTOPSHORTCUT]" Before="SetPreviousUserAddToPath" Sequence="both" Condition="NOT DESKTOP_SHORTCUT AND MACHINEDESKTOPSHORTCUT AND ($(MachineScope))" />
+        <SetProperty Id="ADD_TO_PATH" Action="SetPreviousUserAddToPath" Value="[USERADDTOPATH]" Before="SetPreviousMachineAddToPath" Sequence="both" Condition="NOT ADD_TO_PATH AND USERADDTOPATH AND ($(UserScope))" />
+        <SetProperty Id="ADD_TO_PATH" Action="SetPreviousMachineAddToPath" Value="[MACHINEADDTOPATH]" Before="SetDefaultUserFolder" Sequence="both" Condition="NOT ADD_TO_PATH AND MACHINEADDTOPATH AND ($(MachineScope))" />
+        <SetProperty Id="INSTALLFOLDER" Action="SetDefaultUserFolder" Value="[LocalAppDataFolder]Programs\genshin-cleaner\" Before="CostFinalize" Sequence="both" Condition="NOT INSTALLFOLDER AND ($(UserScope))" />
+        <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" After="CostFinalize" Sequence="both" />
+
+        <CustomAction Id="BlockUserScope" Error="!(loc.BlockUserScopeError)" />
+        <CustomAction Id="BlockMachineScope" Error="!(loc.BlockMachineScopeError)" />
+        <InstallExecuteSequence>
+            <Custom Action="BlockUserScope" After="SetMACHINEINSTALLFOLDER" Condition="NOT Installed AND ($(UserScope)) AND MACHINEINSTALLFOLDER" />
+            <Custom Action="BlockMachineScope" After="BlockUserScope" Condition="NOT Installed AND ($(MachineScope)) AND USERINSTALLFOLDER" />
+        </InstallExecuteSequence>
+        <InstallUISequence>
+            <FindRelatedProducts Suppress="yes" />
+        </InstallUISequence>
+
+        <WixVariable Id="WixUIBannerBmp" Value="UI\Assets\setup-banner.bmp" />
+        <WixVariable Id="WixUIDialogBmp" Value="UI\Assets\setup-dialog.bmp" />
+
+        <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+
+        <UI>
+            <TextStyle Id="WixUI_Font_Emphasized" FaceName="Tahoma" Size="8" Bold="yes" />
+            <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="InstallContextDlg" Order="2" Condition="NOT Installed" />
+            <Publish Dialog="InstallContextDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2" />
+            <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="InstallContextDlg" Order="2" />
+            <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="InstallOptionsDlg" Order="5" Condition="1" />
+            <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="InstallOptionsDlg" Order="2" Condition="NOT Installed" />
+
+            <Dialog Id="InstallContextDlg" Width="370" Height="270" Title="!(loc.InstallScopeDlg_Title)">
+                <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="yes" Text="!(loc.InstallScopeDlgBannerBitmap)" />
+                <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+                <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+                <Control Id="Title" Type="Text" X="15" Y="6" Width="200" Height="15" Transparent="yes" NoPrefix="yes" Text="!(loc.InstallScopeDlgTitle)" />
+                <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="20" Transparent="yes" NoPrefix="yes" Text="!(loc.InstallScopeDlgDescription)" />
+                <Control Id="Scope" Type="RadioButtonGroup" X="20" Y="55" Width="330" Height="120" Property="INSTALLSCOPE">
+                    <RadioButtonGroup Property="INSTALLSCOPE">
+                        <RadioButton Value="user" X="0" Y="0" Width="295" Height="16" Text="!(loc.InstallScopeDlgPerUser)" />
+                        <RadioButton Value="machine" X="0" Y="60" Width="295" Height="16" Text="!(loc.InstallScopeDlgPerMachine)" />
+                    </RadioButtonGroup>
+                </Control>
+                <Control Id="PerUserDescription" Type="Text" X="33" Y="70" Width="300" Height="36" NoPrefix="yes" Text="!(loc.InstallScopePerUserDescription)" />
+                <Control Id="PerMachineDescription" Type="Text" X="33" Y="131" Width="300" Height="36" NoPrefix="yes" Text="!(loc.InstallScopePerMachineDescription)" />
+                <Control Id="MachineScopeConflict" Type="Text" X="20" Y="180" Width="330" Height="38" NoPrefix="yes" Hidden="yes" Text="!(loc.InstallScopeMachineConflict)" ShowCondition="INSTALLSCOPE = &quot;user&quot; AND MACHINEINSTALLFOLDER" HideCondition="NOT (INSTALLSCOPE = &quot;user&quot; AND MACHINEINSTALLFOLDER)" />
+                <Control Id="UserScopeConflict" Type="Text" X="20" Y="180" Width="330" Height="38" NoPrefix="yes" Hidden="yes" Text="!(loc.InstallScopeUserConflict)" ShowCondition="INSTALLSCOPE = &quot;machine&quot; AND USERINSTALLFOLDER" HideCondition="NOT (INSTALLSCOPE = &quot;machine&quot; AND USERINSTALLFOLDER)" />
+                <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)" />
+                <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)"
+                         DisableCondition="(INSTALLSCOPE = &quot;user&quot; AND MACHINEINSTALLFOLDER) OR (INSTALLSCOPE = &quot;machine&quot; AND USERINSTALLFOLDER)"
+                         EnableCondition="NOT ((INSTALLSCOPE = &quot;user&quot; AND MACHINEINSTALLFOLDER) OR (INSTALLSCOPE = &quot;machine&quot; AND USERINSTALLFOLDER))">
+                    <Publish Property="ALLUSERS" Value="{}" Order="1" Condition="INSTALLSCOPE = &quot;user&quot;" />
+                    <Publish Property="ALLUSERS" Value="1" Order="2" Condition="INSTALLSCOPE = &quot;machine&quot;" />
+                    <Publish Property="MSIINSTALLPERUSER" Value="1" Order="3" Condition="INSTALLSCOPE = &quot;user&quot;" />
+                    <Publish Property="MSIINSTALLPERUSER" Value="{}" Order="4" Condition="INSTALLSCOPE = &quot;machine&quot;" />
+                    <Publish Property="INSTALLFOLDER" Value="[USERINSTALLFOLDER]" Order="5" Condition="INSTALLSCOPE &lt;&gt; CURRENTINSTALLSCOPE AND INSTALLSCOPE = &quot;user&quot; AND USERINSTALLFOLDER" />
+                    <Publish Property="INSTALLFOLDER" Value="[LocalAppDataFolder]Programs\genshin-cleaner\" Order="6" Condition="INSTALLSCOPE &lt;&gt; CURRENTINSTALLSCOPE AND INSTALLSCOPE = &quot;user&quot; AND NOT USERINSTALLFOLDER" />
+                    <Publish Property="INSTALLFOLDER" Value="[MACHINEINSTALLFOLDER]" Order="7" Condition="INSTALLSCOPE &lt;&gt; CURRENTINSTALLSCOPE AND INSTALLSCOPE = &quot;machine&quot; AND MACHINEINSTALLFOLDER" />
+                    <Publish Property="INSTALLFOLDER" Value="[MACHINEPROGRAMFILES]\genshin-cleaner\" Order="8" Condition="INSTALLSCOPE &lt;&gt; CURRENTINSTALLSCOPE AND INSTALLSCOPE = &quot;machine&quot; AND NOT MACHINEINSTALLFOLDER" />
+                    <Publish Property="DESKTOP_SHORTCUT" Value="[USERDESKTOPSHORTCUT]" Order="9" Condition="INSTALLSCOPE &lt;&gt; CURRENTINSTALLSCOPE AND INSTALLSCOPE = &quot;user&quot; AND USERDESKTOPSHORTCUT" />
+                    <Publish Property="DESKTOP_SHORTCUT" Value="{}" Order="10" Condition="INSTALLSCOPE &lt;&gt; CURRENTINSTALLSCOPE AND INSTALLSCOPE = &quot;user&quot; AND NOT USERDESKTOPSHORTCUT" />
+                    <Publish Property="DESKTOP_SHORTCUT" Value="[MACHINEDESKTOPSHORTCUT]" Order="11" Condition="INSTALLSCOPE &lt;&gt; CURRENTINSTALLSCOPE AND INSTALLSCOPE = &quot;machine&quot; AND MACHINEDESKTOPSHORTCUT" />
+                    <Publish Property="DESKTOP_SHORTCUT" Value="{}" Order="12" Condition="INSTALLSCOPE &lt;&gt; CURRENTINSTALLSCOPE AND INSTALLSCOPE = &quot;machine&quot; AND NOT MACHINEDESKTOPSHORTCUT" />
+                    <Publish Property="ADD_TO_PATH" Value="[USERADDTOPATH]" Order="13" Condition="INSTALLSCOPE &lt;&gt; CURRENTINSTALLSCOPE AND INSTALLSCOPE = &quot;user&quot; AND USERADDTOPATH" />
+                    <Publish Property="ADD_TO_PATH" Value="{}" Order="14" Condition="INSTALLSCOPE &lt;&gt; CURRENTINSTALLSCOPE AND INSTALLSCOPE = &quot;user&quot; AND NOT USERADDTOPATH" />
+                    <Publish Property="ADD_TO_PATH" Value="[MACHINEADDTOPATH]" Order="15" Condition="INSTALLSCOPE &lt;&gt; CURRENTINSTALLSCOPE AND INSTALLSCOPE = &quot;machine&quot; AND MACHINEADDTOPATH" />
+                    <Publish Property="ADD_TO_PATH" Value="{}" Order="16" Condition="INSTALLSCOPE &lt;&gt; CURRENTINSTALLSCOPE AND INSTALLSCOPE = &quot;machine&quot; AND NOT MACHINEADDTOPATH" />
+                    <Publish Property="CURRENTINSTALLSCOPE" Value="[INSTALLSCOPE]" Order="17" />
+                    <Publish Event="SetTargetPath" Value="INSTALLFOLDER" Order="18" />
+                    <Publish Event="NewDialog" Value="InstallDirDlg" Order="19" />
+                </Control>
+                <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+                    <Publish Event="SpawnDialog" Value="CancelDlg" />
+                </Control>
+            </Dialog>
+
+            <Dialog Id="InstallOptionsDlg" Width="370" Height="270" Title="!(loc.InstallScopeDlg_Title)">
+                <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="yes" Text="!(loc.InstallScopeDlgBannerBitmap)" />
+                <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+                <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+                <Control Id="Title" Type="Text" X="15" Y="6" Width="200" Height="15" Transparent="yes" NoPrefix="yes" Text="!(loc.InstallScopeDlgTitle)" />
+                <Control Id="Description" Type="Text" X="25" Y="23" Width="300" Height="20" Transparent="yes" NoPrefix="yes" Text="!(loc.InstallOptionsDescription)" />
+                <Control Id="DesktopShortcut" Type="CheckBox" X="20" Y="70" Width="330" Height="18" Property="DESKTOP_SHORTCUT" CheckBoxValue="1" Text="!(loc.InstallOptionsDesktopShortcut)" />
+                <Control Id="DesktopShortcutDescription" Type="Text" X="33" Y="90" Width="310" Height="30" NoPrefix="yes" Text="!(loc.InstallOptionsDesktopShortcutDescription)" />
+                <Control Id="AddToPath" Type="CheckBox" X="20" Y="135" Width="330" Height="18" Property="ADD_TO_PATH" CheckBoxValue="1" Text="!(loc.InstallOptionsAddToPath)" />
+                <Control Id="AddToPathDescription" Type="Text" X="33" Y="155" Width="310" Height="45" NoPrefix="yes" Text="!(loc.InstallOptionsAddToPathDescription)" />
+                <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
+                    <Publish Event="NewDialog" Value="InstallDirDlg" />
+                </Control>
+                <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)">
+                    <Publish Event="NewDialog" Value="VerifyReadyDlg" />
+                </Control>
+                <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+                    <Publish Event="SpawnDialog" Value="CancelDlg" />
+                </Control>
+            </Dialog>
+
+            <Publish Dialog="BrowseDlg" Control="OK" Property="_BrowseProperty" Value="[_BrowseProperty]genshin-cleaner\" Order="2" Condition="_BrowseProperty ~&gt;&gt; &quot;\&quot; AND NOT (_BrowseProperty ~&gt;&gt; &quot;\genshin-cleaner\&quot;)" />
+            <Publish Dialog="BrowseDlg" Control="OK" Property="_BrowseProperty" Value="[_BrowseProperty]\genshin-cleaner\" Order="2" Condition="_BrowseProperty AND NOT (_BrowseProperty ~&gt;&gt; &quot;\&quot;) AND NOT (_BrowseProperty ~&gt;&gt; &quot;\genshin-cleaner&quot;)" />
+            <Publish Dialog="BrowseDlg" Control="OK" Property="_BrowseProperty" Value="[_BrowseProperty]\" Order="2" Condition="_BrowseProperty AND NOT (_BrowseProperty ~&gt;&gt; &quot;\&quot;) AND _BrowseProperty ~&gt;&gt; &quot;\genshin-cleaner&quot;" />
+        </UI>
+
+        <Feature Id="MainFeature" Title="genshin-cleaner" Level="1">
+            <ComponentRef Id="InstallLocation" />
+            <ComponentRef Id="Shortcut" />
+            <Files Include="$(var.PUBLISH)\**" Directory="INSTALLFOLDER" />
+        </Feature>
+        <Feature Id="DesktopShortcutFeature" Title="!(loc.FeatureDesktopShortcut)" Level="0" Display="hidden">
+            <Level Value="1" Condition="DESKTOP_SHORTCUT = 1" />
+            <ComponentRef Id="DesktopShortcutSetting" />
+            <ComponentRef Id="DesktopShortcut" />
+        </Feature>
+        <Feature Id="AddToPathFeature" Title="!(loc.FeatureAddToPath)" Level="0" Display="hidden">
+            <Level Value="1" Condition="ADD_TO_PATH = 1" />
+            <ComponentRef Id="AddToPathSetting" />
+            <ComponentRef Id="AddToPathUser" />
+            <ComponentRef Id="AddToPathMachine" />
+        </Feature>
+
+        <StandardDirectory Id="ProgramFiles6432Folder">
+            <Directory Id="INSTALLFOLDER" Name="genshin-cleaner">
+                <Component Id="InstallLocation">
+                    <RegistryValue Root="HKMU" Key="$(RegKey)" Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+                </Component>
+                <Component Id="DesktopShortcutSetting">
+                    <RegistryValue Root="HKMU" Key="$(RegKey)" Name="DesktopShortcut" Type="string" Value="1" KeyPath="yes" />
+                </Component>
+                <Component Id="AddToPathSetting">
+                    <RegistryValue Root="HKMU" Key="$(RegKey)" Name="AddToPath" Type="string" Value="1" KeyPath="yes" />
+                </Component>
+                <Component Id="AddToPathUser" Condition="$(UserScope)">
+                    <Environment Id="UserPath" Name="PATH" Value="[INSTALLFOLDER]" Part="last" System="no" />
+                    <RegistryValue Root="HKCU" Key="$(RegKey)" Name="UserPathInstalled" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+                </Component>
+                <Component Id="AddToPathMachine" Condition="$(MachineScope)">
+                    <Environment Id="MachinePath" Name="PATH" Value="[INSTALLFOLDER]" Part="last" System="yes" />
+                    <RegistryValue Root="HKMU" Key="$(RegKey)" Name="MachinePathInstalled" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+                </Component>
+            </Directory>
+        </StandardDirectory>
+
+        <StandardDirectory Id="DesktopFolder">
+            <Component Id="DesktopShortcut">
+                <Shortcut Id="DesktopShortcutLink" Name="genshin-cleaner" Description="!(loc.ShortcutDescription)"
+                          Target="[INSTALLFOLDER]genshin-cleaner.exe" WorkingDirectory="INSTALLFOLDER" />
+                <RegistryValue Root="HKCU" Key="$(RegKey)" Name="DesktopShortcutCreated" Type="integer" Value="1" KeyPath="yes" />
+            </Component>
+        </StandardDirectory>
+
+        <StandardDirectory Id="ProgramMenuFolder">
+            <Directory Id="AppMenuDir" Name="genshin-cleaner">
+                <Component Id="Shortcut">
+                    <Shortcut Id="StartMenuShortcut" Name="genshin-cleaner" Description="!(loc.ShortcutDescription)"
+                              Target="[INSTALLFOLDER]genshin-cleaner.exe" WorkingDirectory="INSTALLFOLDER" />
+                    <RemoveFolder Id="RemoveAppMenuDir" On="uninstall" />
+                    <RegistryValue Root="HKMU" Key="$(RegKey)" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+                </Component>
+            </Directory>
+        </StandardDirectory>
+    </Package>
+</Wix>
