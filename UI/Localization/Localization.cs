@@ -2,10 +2,11 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Windows.System.UserProfile;
 
 namespace UI;
 
-public static class L
+public static partial class L
 {
     private const string FallbackLocale = "en-US";
     private static readonly Dictionary<string, Dictionary<string, string>> _packs = [];
@@ -69,7 +70,9 @@ public static class L
         {
         }
 
-        var system = CultureInfo.CurrentUICulture.Name;
+        // InvariantGlobalization builds have no per-culture data, so read the user's preferred
+        // languages from the OS profile instead of CultureInfo.CurrentUICulture
+        var system = GlobalizationPreferences.Languages.Count > 0 ? GlobalizationPreferences.Languages[0] : "";
         var languagePrefix = system.Split('-', 2)[0] + "-";
         CurrentLocale = _packs.ContainsKey(system)
             ? system
@@ -180,10 +183,12 @@ public static class L
         return args.Length == 0 ? text : string.Format(Culture, text, args);
     }
 
-    public sealed record Language(string Locale, string Name);
+    [WinRT.GeneratedBindableCustomProperty]
+    public sealed partial record Language(string Locale, string Name);
 }
 
-public sealed class Loc : INotifyPropertyChanged
+[WinRT.GeneratedBindableCustomProperty]
+public sealed partial class Loc : INotifyPropertyChanged
 {
     public static Loc Instance { get; } = new();
 

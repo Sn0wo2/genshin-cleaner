@@ -80,7 +80,7 @@ release:
     > [!TIP]
     > 在大部分情况下你应该下载 genshin-cleaner-{{ .Version }}-x64.msi
     >
-    > lite 版本不内置运行时, 需提前安装 .NET Desktop Runtime 7.0 或更新版本 与 Windows App SDK Runtime
+    > lite 版本不内置运行时, 需提前安装 .NET Desktop Runtime 10.0 或更新版本 与 Windows App SDK Runtime
     >
     > 你也可以让你的 AI Agent 仅下载 CLI 后端: genshin-cleaner_{{ .Version }}_windows_amd64.zip
 
@@ -94,6 +94,6 @@ release:
     > [!TIP]
     > In most cases, you should download genshin-cleaner-{{ .Version }}-x64.msi
     >
-    > lite builds do not bundle the required runtimes. Please install .NET Desktop Runtime 7.0 or later and Windows App SDK Runtime beforehand
+    > lite builds do not bundle the required runtimes. Please install .NET Desktop Runtime 10.0 or later and Windows App SDK Runtime beforehand
     >
     > You can also have your AI agent download just the CLI backend: genshin-cleaner_{{ .Version }}_windows_amd64.zip

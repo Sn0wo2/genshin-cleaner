@@ -17,7 +17,8 @@ public sealed class CleanerState
     public long SelectedBytes => SelectedFiles.Sum(f => f.Size);
 }
 
-public sealed class RuleGroup : INotifyPropertyChanged
+[WinRT.GeneratedBindableCustomProperty]
+public sealed partial class RuleGroup : INotifyPropertyChanged
 {
     private readonly List<FileItem> _files = [];
     private bool _updating;
@@ -76,7 +77,8 @@ public sealed class RuleGroup : INotifyPropertyChanged
     }
 }
 
-public sealed class FileItem : INotifyPropertyChanged
+[WinRT.GeneratedBindableCustomProperty]
+public sealed partial class FileItem : INotifyPropertyChanged
 {
     private static readonly string[] ByteUnits = ["B", "KB", "MB", "GB", "TB"];
     private bool _selected;

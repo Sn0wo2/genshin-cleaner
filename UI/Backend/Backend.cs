@@ -64,21 +64,21 @@ public sealed class Backend(string exePath)
         try
         {
             var args = new List<string> { action, "--json" };
-            if (!string.IsNullOrEmpty(root)) args.AddRange(["--root", root]);
-            if (!string.IsNullOrEmpty(linkDir)) args.AddRange(["--link-dir", linkDir]);
+            if (!string.IsNullOrEmpty(root)) args.AddRange((string[])["--root", root]);
+            if (!string.IsNullOrEmpty(linkDir)) args.AddRange((string[])["--link-dir", linkDir]);
             if (selection is not null)
             {
                 temp = Directory.CreateTempSubdirectory("genshin-cleaner-");
                 var selectionPath = Path.Combine(temp.FullName, "selection.json");
                 await using (var stream = File.Create(selectionPath))
                     await JsonSerializer.SerializeAsync(stream, selection, ProtocolJson.Default.SelectionDto, ct);
-                args.AddRange(["--selection-file", selectionPath]);
+                args.AddRange((string[])["--selection-file", selectionPath]);
             }
 
             if (elevated)
             {
                 var output = Path.Combine(temp!.FullName, "result.json");
-                args.AddRange(["--output", output]);
+                args.AddRange((string[])["--output", output]);
                 var start = new ProcessStartInfo(exePath)
                 {
                     Verb = "runas",
@@ -252,4 +252,5 @@ internal sealed record ResultDto(
     [property: JsonRequired] string? Msg,
     JsonElement Data);
 
-public sealed record InstallInfo(string Root);
+[WinRT.GeneratedBindableCustomProperty]
+public sealed partial record InstallInfo(string Root);

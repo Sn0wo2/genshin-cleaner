@@ -87,12 +87,17 @@ function main() {
     `-p:BackendVersion=${BACKEND_VERSION}`,
     "--self-contained", String(selfContained),
     `-p:WindowsAppSDKSelfContained=${selfContained}`,
-    `-p:PublishTrimmed=${selfContained}`,
+    `-p:PublishAot=${selfContained}`,
     `-p:PublishDir=${PUBLISH}${path.sep}`,
   ])
 
   if (!existsSync(path.join(PUBLISH, "genshin-cleaner.pri"))) {
     throw new Error("Published WinUI resources are missing: genshin-cleaner.pri")
+  }
+
+  // keep debug symbols out of the shipped packages
+  for (const file of readdirSync(PUBLISH, { recursive: true })) {
+    if (file.toLowerCase().endsWith(".pdb")) rmSync(path.join(PUBLISH, file))
   }
 
   const xamlMui = collectXamlMui(PUBLISH)
