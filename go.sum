@@ -1,5 +1,7 @@
-github.com/Sn0wo2/caelum v0.6.0 h1:Bah/zXCyX8U5ymoTlaZR9Jid3O7peWS7Mhr3pxDA2xo=
-github.com/Sn0wo2/caelum v0.6.0/go.mod h1:ohg2GFAlEKb8vISnExY2jiDQwhlHvyF+jvF9bT9DAJI=
+github.com/Sn0wo2/caelum v0.7.0 h1:QRANm2gReD/Ls+Qsz8KeiCt0eYqvIb4gCcSTbdVuCoA=
+github.com/Sn0wo2/caelum v0.7.0/go.mod h1:J3TBOGAxCqiO2tjMzcCiJweLOEyhmYwOWzRlUF7rZOc=
+github.com/Sn0wo2/caelum-native v0.9.1 h1:V3ZX15zmdE91NMJ0YisCY0MLNx9A3Y6ZR59qVmSMUtY=
+github.com/Sn0wo2/caelum-native v0.9.1/go.mod h1:NQyfTfdvAqC4yvcT6Gtgnfo+Tx42dImbmpDNE/uBF7E=
 github.com/akavel/rsrc v0.10.2 h1:Zxm8V5eI1hW4gGaYsJQUhxpjkENuG91ki8B4zCrvEsw=
 github.com/akavel/rsrc v0.10.2/go.mod h1:uLoCtb9J+EyAqh+26kdrTgmzRBFPGOolLWKpdxkKq+c=
 github.com/cpuguy83/go-md2man/v2 v2.0.6/go.mod h1:oOW0eioCTA6cOiMLiUPZOpcVxMig6NIQQ7OS05n1F4g=
