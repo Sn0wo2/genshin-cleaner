@@ -38,6 +38,9 @@ public sealed partial class MainPage : Page
     private async void OnPageLoaded(object sender, RoutedEventArgs e)
     {
         Loaded -= OnPageLoaded;
+        await Task.Yield();
+        if (!IsLoaded) return;
+
         if (!L.DisclaimerAccepted)
             await Dialogs.ShowDisclaimer(XamlRoot, countdown: true);
 
