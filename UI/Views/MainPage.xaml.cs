@@ -1,6 +1,7 @@
 using Windows.Storage.Pickers;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using UI.Utils;
 using UI.Views;
 using WinRT.Interop;
 
@@ -8,23 +9,9 @@ namespace UI;
 
 public sealed partial class MainPage : Page
 {
-    private enum PreviewMode
-    {
-        Clean,
-        Unlock,
-        Link,
-        Folders,
-        Unlink,
-        Compress,
-        Decompress,
-        Dedupe,
-        Detach
-    }
-
     private static readonly string BackendPath = Path.Combine(AppContext.BaseDirectory, "genshin-cleaner-backend.exe");
     private readonly Backend _backend = new(BackendPath);
     private readonly CleanerState _state = new();
-    private PreviewMode _mode = PreviewMode.Clean;
     private string? _previewError;
     private string? _busyKey;
 
@@ -50,9 +37,16 @@ public sealed partial class MainPage : Page
 
     private async void OnPageLoaded(object sender, RoutedEventArgs e)
     {
-        if (L.DisclaimerAccepted) return;
+        Loaded -= OnPageLoaded;
+        if (!L.DisclaimerAccepted)
+            await Dialogs.ShowDisclaimer(XamlRoot, countdown: true);
 
-        await Dialogs.ShowDisclaimer(XamlRoot, countdown: true);
+        if (await _backend.CheckUpdate() is not { Update: { Url: { Scheme: "https", Host: "github.com" } url } update } release ||
+            !IsLoaded) return;
+
+        UpdateButton.Click += async (_, _) =>
+            await Dialogs.ShowUpdate(XamlRoot, release.LatestVersion, update.Notes, url);
+        UpdateButton.Visibility = Visibility.Visible;
     }
 
     private async void OnAboutClick(object sender, RoutedEventArgs e)
@@ -74,7 +68,7 @@ public sealed partial class MainPage : Page
     {
         var selected = SelectAll.IsChecked == true;
         foreach (var g in _state.Rules)
-            if (g.Id != "updateDuplicate") g.Selected = selected;
+            if (g.CanSelectAll) g.Selected = selected;
         UpdateSummary();
     }
 
@@ -96,7 +90,7 @@ public sealed partial class MainPage : Page
     private void OnPreviewModeClick(object sender, RoutedEventArgs e)
     {
         if (_state.Busy || _state.Selected is null) return;
-        _mode = Enum.Parse<PreviewMode>((string)((FrameworkElement)sender).Tag);
+        _state.Mode = PreviewMode.Modes[(string)((FrameworkElement)sender).Tag];
         _ = RefreshPreview();
     }
 
@@ -109,21 +103,7 @@ public sealed partial class MainPage : Page
             if (_state is not { Busy: false, Selected: { } root } || !_state.HasSelection) return;
 
             var action = (string)((Button)sender).Tag;
-            var allowed = action switch
-            {
-                "stub" => _mode == PreviewMode.Clean,
-                "unstub" => _mode == PreviewMode.Unlock,
-                "delete" => _mode == PreviewMode.Clean,
-                "link" => _mode is PreviewMode.Clean or PreviewMode.Link,
-                "link-folder" => _mode == PreviewMode.Folders,
-                "compress" => _mode == PreviewMode.Compress,
-                "dedupe" => _mode == PreviewMode.Dedupe,
-                "detach" => _mode == PreviewMode.Detach,
-                "decompress" => _mode == PreviewMode.Decompress,
-                "unlink" => _mode == PreviewMode.Unlink,
-                _ => false
-            };
-            if (!allowed) return;
+            if (!_state.Mode.Allows(action)) return;
 
             var rules = _state.Rules;
             string? linkDir = null;
@@ -136,7 +116,7 @@ public sealed partial class MainPage : Page
 
             var files = _state.SelectedFiles.Select(f => f.Path).ToList();
             var count = files.Count;
-            var bytes = FileItem.FormatBytes(_state.SelectedBytes);
+            var bytes = DisplayFormat.Bytes(_state.SelectedBytes);
 
             if (!await Dialogs.ConfirmAction(XamlRoot, action, root, count, bytes, linkDir)) return;
             if (_state.Busy || !ReferenceEquals(rules, _state.Rules)) return;
@@ -161,24 +141,13 @@ public sealed partial class MainPage : Page
                 var failed = outcome?.Failed ?? [];
                 if (result.Partial)
                     await Dialogs.ShowInfo(XamlRoot, L.Text(action + ".partialTitle"),
-                        result.Msg + FormatFailures(failed));
+                        result.Msg + DisplayFormat.Failures(failed));
                 else
                     await Dialogs.ShowInfo(XamlRoot, L.Text(action + ".doneTitle"),
                         L.Format(action + ".doneBody", outcome?.DoneItems ?? 0, count,
-                            FileItem.FormatBytes(outcome?.FreedBytes ?? 0), bytes));
+                            DisplayFormat.Bytes(outcome?.FreedBytes ?? 0), bytes));
 
-                var completedPaths = files.ToHashSet(StringComparer.OrdinalIgnoreCase);
-                completedPaths.ExceptWith(failed.Where(f => f.Path is not null).Select(f => f.Path!));
-                _state.Rules = _state.Rules.Select(g =>
-                {
-                    var remaining = g.Files.Where(f => !completedPaths.Contains(f.Path)).ToList();
-                    return remaining.Count == g.Files.Count ? g : new RuleGroup
-                    {
-                        Id = g.Id,
-                        Params = g.Params,
-                        Files = remaining.Select(f => new FileItem { Path = f.Path, Size = f.Size, Selected = f.Selected }).ToList()
-                    };
-                }).Where(g => g.Files.Count > 0).ToList();
+                _state.RemoveCompleted(files, failed);
                 needsRefresh = false;
             }
             else
@@ -250,7 +219,7 @@ public sealed partial class MainPage : Page
                 if (browse)
                 {
                     await Dialogs.ShowInfo(XamlRoot, L.Text("scan.failedTitle"),
-                        L.Text("scan.noneBody") + FormatFailures(ProtocolData.FailedFrom(result.Data)));
+                        L.Text("scan.noneBody") + DisplayFormat.Failures(ProtocolData.FailedFrom(result.Data)));
                     return;
                 }
 
@@ -285,7 +254,7 @@ public sealed partial class MainPage : Page
         var root = (GameSelect.SelectedItem as InstallInfo)?.Root;
         if (root == _state.Selected) return;
         _state.Selected = root;
-        _mode = PreviewMode.Clean;
+        _state.Mode = PreviewMode.Clean;
         _state.Rules = [];
         _previewError = null;
         if (root is not null && !_state.Busy) _ = RefreshPreview();
@@ -301,17 +270,7 @@ public sealed partial class MainPage : Page
         SetBusy("review.loading");
         try
         {
-            var result = await _backend.Preview(_mode switch
-            {
-                PreviewMode.Folders => "folders",
-                PreviewMode.Compress => "compressible",
-                PreviewMode.Dedupe => "duplicates",
-                PreviewMode.Detach => "hardlinks",
-                PreviewMode.Decompress => "compressed",
-                PreviewMode.Unlink => "linked",
-                PreviewMode.Unlock => "stubs",
-                _ => "dry"
-            }, _state.Selected, NewUiProgress());
+            var result = await _backend.Preview(_state.Mode.Command, _state.Selected, NewUiProgress());
             if (result.Succeeded) _state.Rules = ProtocolData.RuleGroups(result.Data);
             else _previewError = "review.dryRunFailedTitle";
         }
@@ -340,7 +299,7 @@ public sealed partial class MainPage : Page
 
             var text = L.Text(_busyKey);
             BusyMsg.Text = fraction is not null
-                ? $"{text}\n{p.FilesDone}/{p.FilesTotal} · {FileItem.FormatBytes(p.BytesDone)}/{FileItem.FormatBytes(p.BytesTotal)}"
+                ? $"{text}\n{p.FilesDone}/{p.FilesTotal} · {DisplayFormat.Bytes(p.BytesDone)}/{DisplayFormat.Bytes(p.BytesTotal)}"
                 : text;
         });
     }
@@ -371,43 +330,27 @@ public sealed partial class MainPage : Page
         ReviewPanel.Visibility = !_state.Busy && _state.Rules.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         BackButton.Visibility = ReviewPanel.Visibility;
 
-        var action = _mode switch
-        {
-            PreviewMode.Unlock => "unstub",
-            PreviewMode.Link => "link",
-            PreviewMode.Folders => "link-folder",
-            PreviewMode.Unlink => "unlink",
-            PreviewMode.Compress => "compress",
-            PreviewMode.Dedupe => "dedupe",
-            PreviewMode.Detach => "detach",
-            PreviewMode.Decompress => "decompress",
-            _ => "review"
-        };
-        ReviewTitle.Text = L.Text(_mode == PreviewMode.Clean ? "review.title" : action + ".previewTitle");
-        ReviewSubtitle.Text = L.Text(_mode == PreviewMode.Clean ? "review.subtitle" : action + ".previewSubtitle");
+        var action = _state.Mode.Action;
+        var clean = _state.Mode == PreviewMode.Clean;
+        var unlock = _state.Mode == PreviewMode.Unlock;
+        ReviewTitle.Text = L.Text(clean ? "review.title" : action + ".previewTitle");
+        ReviewSubtitle.Text = L.Text(clean ? "review.subtitle" : action + ".previewSubtitle");
         var empty = action + ".empty";
         foreach (Control button in Operations.Children) button.IsEnabled = !_state.Busy;
         Operations.Visibility = _state.Selected is not null ? Visibility.Visible : Visibility.Collapsed;
 
-        var unlock = _mode == PreviewMode.Unlock;
         LockButtonText.Text = L.Text(unlock ? "review.unstub" : "review.stub");
         LockButton.Tag = unlock ? "unstub" : "stub";
-        LockButton.Visibility = _mode is PreviewMode.Clean or PreviewMode.Unlock
+        LockButton.Visibility = clean || unlock
             ? ReviewPanel.Visibility
             : Visibility.Collapsed;
-        DeleteButton.Visibility = _mode == PreviewMode.Clean ? ReviewPanel.Visibility : Visibility.Collapsed;
+        DeleteButton.Visibility = clean ? ReviewPanel.Visibility : Visibility.Collapsed;
 
-        var operation = _mode is PreviewMode.Clean or PreviewMode.Unlock ? "link" : action;
-        OperationIcon.Glyph = _mode switch
-        {
-            PreviewMode.Detach or PreviewMode.Unlink or PreviewMode.Decompress => "\uE7A7",
-            PreviewMode.Compress => "\uE8B7",
-            PreviewMode.Dedupe => "\uE8C8",
-            _ => "\uE71B"
-        };
+        var operation = clean || unlock ? "link" : action;
+        OperationIcon.Glyph = _state.Mode.Glyph;
         LinkButtonText.Text = L.Text(operation + ".primary");
         LinkButton.Tag = operation;
-        LinkButton.Visibility = _mode != PreviewMode.Unlock
+        LinkButton.Visibility = !unlock
             ? ReviewPanel.Visibility
             : Visibility.Collapsed;
 
@@ -424,52 +367,17 @@ public sealed partial class MainPage : Page
         }
     }
 
-    private static string FormatFailures(ProtocolData.Failure[] failures)
-    {
-        if (failures.Length == 0) return "";
-        var lines = failures.Take(5).Select(f => f.Path is null ? f.Reason : f.Path + ": " + f.Reason);
-        return "\n" + string.Join("\n", lines) + (failures.Length > 5 ? "\n…" : "");
-    }
-
     private void UpdateSummary()
     {
-        var standard = 0;
-        var selectedStandard = 0;
-        var total = 0;
-        var selected = 0;
-        long totalBytes = 0;
-        long selectedBytes = 0;
-        checked
-        {
-            foreach (var group in _state.Rules)
-            {
-                total += group.Files.Count;
-                if (group.Id != "updateDuplicate") standard += group.Files.Count;
-                foreach (var file in group.Files)
-                {
-                    totalBytes += file.Size;
-                    if (!file.Selected) continue;
-                    selected++;
-                    if (group.Id != "updateDuplicate") selectedStandard++;
-                    selectedBytes += file.Size;
-                }
-            }
-        }
-
-        SelectAll.Content = L.Text(standard != total ? "review.selectSafe" : "review.selectAll");
-        SelectAll.Visibility = standard == 0 ? Visibility.Collapsed : Visibility.Visible;
-        SelectAll.IsChecked = selectedStandard == 0 ? false : selectedStandard == standard ? true : null;
-        SummaryText.Text = total == 0
+        var summary = _state.SelectionSummary();
+        SelectAll.Content = L.Text(summary.Standard != summary.Total ? "review.selectSafe" : "review.selectAll");
+        SelectAll.Visibility = summary.Standard == 0 ? Visibility.Collapsed : Visibility.Visible;
+        SelectAll.IsChecked = summary.SelectedStandard == 0 ? false : summary.SelectedStandard == summary.Standard ? true : null;
+        SummaryText.Text = summary.Total == 0
             ? ""
-            : L.Format(_mode switch
-                {
-                    PreviewMode.Dedupe => "rules.dedupeSummary",
-                    PreviewMode.Detach => "rules.detachSummary",
-                    _ => "rules.selectionSummary"
-                },
-                selected, total,
-                FileItem.FormatBytes(selectedBytes), FileItem.FormatBytes(totalBytes));
+            : L.Format(_state.Mode.SummaryKey, summary.Selected, summary.Total,
+                DisplayFormat.Bytes(summary.SelectedBytes), DisplayFormat.Bytes(summary.TotalBytes));
         LockButton.IsEnabled = DeleteButton.IsEnabled = LinkButton.IsEnabled =
-            !_state.Busy && selected > 0;
+            !_state.Busy && summary.Selected > 0;
     }
 }

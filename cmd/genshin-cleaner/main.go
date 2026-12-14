@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
 	"io/fs"
+
 	"os"
 	"runtime/debug"
 	"strings"
@@ -17,6 +19,8 @@ import (
 	"github.com/Sn0wo2/caelum"
 	"github.com/Sn0wo2/genshin-cleaner/internal/cleaner"
 	"github.com/Sn0wo2/genshin-cleaner/internal/game"
+	"github.com/google/go-github/v93/github"
+	"github.com/hashicorp/go-version"
 	"github.com/spf13/cobra"
 )
 
@@ -33,6 +37,7 @@ func main() {
 	cmd.PersistentFlags().Bool("json", false, "write the result as JSON")
 	cmd.PersistentFlags().String("output", "", "write the JSON result to a file instead of stdout")
 
+	const actionUpdate cleaner.Action = "check-update"
 	const actionList cleaner.Action = "list"
 
 	var emittedExitCode int
@@ -56,12 +61,19 @@ func main() {
 			Reason string `json:"reason"`
 		}
 
+		type update struct {
+			Notes string `json:"notes"`
+			URL   string `json:"url"`
+		}
+
 		type resultData struct {
-			V        int         `json:"v"`
-			Version  string      `json:"version,omitempty"`
-			Stage    string      `json:"stage,omitempty"`
-			Genshins []game.Game `json:"genshins,omitempty"`
-			Genshin  *game.Game  `json:"genshin,omitempty"`
+			LatestVersion string      `json:"latestVersion,omitempty"`
+			Update        *update     `json:"update,omitempty"`
+			V             int         `json:"v"`
+			Version       string      `json:"version,omitempty"`
+			Stage         string      `json:"stage,omitempty"`
+			Genshins      []game.Game `json:"genshins,omitempty"`
+			Genshin       *game.Game  `json:"genshin,omitempty"`
 			*totals
 			Rules []cleaner.Rule `json:"rules,omitempty"`
 			*mutationData
@@ -337,6 +349,37 @@ func main() {
 			}
 
 			data := resultData{V: wireVersion, Version: buildVersion, Stage: "list"}
+			if action == actionUpdate {
+				current, err := version.NewSemver(buildVersion)
+				if err != nil {
+					return result{Status: statusFailed, Msg: err.Error()}
+				}
+
+				client, err := github.NewClient(github.WithTimeout(10 * time.Second))
+				if err != nil {
+					return result{Status: statusFailed, Msg: err.Error()}
+				}
+
+				release, _, err := client.Repositories.GetLatestRelease(cmd.Context(), "Sn0wo2", "genshin-cleaner")
+				if err != nil {
+					return result{Status: statusFailed, Msg: err.Error()}
+				}
+
+				latest, err := version.NewSemver(release.GetTagName())
+				if err != nil {
+					return result{Status: statusFailed, Msg: err.Error()}
+				}
+
+				data.Stage = stage
+				data.LatestVersion = release.GetTagName()
+				if latest.GreaterThan(current) {
+					data.Update = &update{Notes: release.GetBody(), URL: release.GetHTMLURL()}
+					msg = "update available: " + release.GetTagName() + "\n" + data.Update.URL
+				}
+
+				return result{statusOK, msg, &data}
+			}
+
 			games, failedScan := game.Discover(root, func(err error) { _ = caelum.Warn(err.Error()) })
 
 			status := statusOK
@@ -434,6 +477,7 @@ func main() {
 		stage  string
 		msg    string
 	}{
+		{actionUpdate, "Check for a newer release", "check-update", "already up to date"},
 		{actionList, "List detected Genshin installations", "list", "listed detected genshin installs"},
 		{cleaner.Dry, "Preview files that would be cleaned", "dry-run", "dry run: files that would be cleaned"},
 		{cleaner.Stubs, "List zero-byte cleanup targets", "stub-scan", "stub scan: 0-byte cleanup targets"},

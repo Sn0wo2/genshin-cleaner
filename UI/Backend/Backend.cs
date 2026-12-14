@@ -2,8 +2,6 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
-using System.Text.Json.Serialization.Metadata;
 using CliWrap;
 
 namespace UI;
@@ -21,6 +19,12 @@ public sealed record Result(int Status, string Msg, JsonElement Data)
 public sealed class Backend(string exePath)
 {
     private const int ErrorCancelled = 1223;
+
+    internal async Task<ReleaseUpdate?> CheckUpdate()
+    {
+        var result = await Run("check-update", null, null, null, null, default);
+        return result.Ok ? ProtocolData.From(result.Data, null, ProtocolJson.Default.ReleaseUpdate) : null;
+    }
 
     public Task<Result> List(string? root = null, IProgress<Progress>? progress = null, CancellationToken ct = default)
     {
@@ -153,107 +157,3 @@ public sealed class Backend(string exePath)
         }
     }
 }
-
-public static class ProtocolData
-{
-    internal static Result? ParseResult(string json)
-    {
-        try
-        {
-            return JsonSerializer.Deserialize(json, ProtocolJson.Default.ResultDto) is { Msg: not null } result
-                ? new Result(result.Status, result.Msg,
-                    result.Data.ValueKind == JsonValueKind.Object ? result.Data : default)
-                : null;
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-    }
-
-    public static List<InstallInfo> InstallsFrom(JsonElement data)
-    {
-        return From(data, "genshins", ProtocolJson.Default.ListInstallDto)?
-            .Where(g => g.Root is not null)
-            .Select(g => new InstallInfo(g.Root!))
-            .ToList() ?? [];
-    }
-
-    public static Failure[] FailedFrom(JsonElement data)
-    {
-        return From(data, "failed", ProtocolJson.Default.FailureArray) ?? [];
-    }
-
-    public static List<RuleGroup> RuleGroups(JsonElement data)
-    {
-        var rules = From(data, "rules", ProtocolJson.Default.ListRuleDto);
-        if (rules is not null && data.TryGetProperty("stage", out var stage) && stage.GetString() == "link-scan")
-            rules = [new RuleDto("linkedMissing", null, rules.SelectMany(rule => rule.Targets ?? []).ToList())];
-        return rules?
-            .Select(r => new RuleGroup
-            {
-                Id = r.Id ?? "",
-                Params = r.Params ?? [],
-                Files = (r.Targets ?? [])
-                    .Where(t => t.Path is not null)
-                    .Select(t => new FileItem { Path = t.Path!, Size = t.SizeBytes ?? 0 })
-                    .ToList()
-            })
-            .Where(g => g.Files.Count > 0)
-            .ToList() ?? [];
-    }
-
-    public static DeleteOutcome? DeleteFrom(JsonElement data)
-    {
-        return From(data, null, ProtocolJson.Default.DeleteOutcome);
-    }
-
-    private static T? From<T>(JsonElement data, string? property, JsonTypeInfo<T> type) where T : class
-    {
-        if (property is not null &&
-            (data.ValueKind != JsonValueKind.Object || !data.TryGetProperty(property, out data)))
-            return null;
-        if (data.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null) return null;
-
-        try
-        {
-            return data.Deserialize(type);
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-    }
-
-    internal sealed record InstallDto(string? Root);
-
-    internal sealed record TargetDto(string? Path, long? SizeBytes);
-
-    internal sealed record RuleDto(string? Id, string[]? Params, List<TargetDto>? Targets);
-
-    public sealed record Failure(string? Path, string Reason);
-
-    public sealed record DeleteOutcome(long DoneItems, long FreedBytes, Failure[] Failed);
-}
-
-[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
-[JsonSerializable(typeof(SelectionDto))]
-[JsonSerializable(typeof(Progress))]
-[JsonSerializable(typeof(ResultDto))]
-[JsonSerializable(typeof(List<ProtocolData.InstallDto>))]
-[JsonSerializable(typeof(List<ProtocolData.RuleDto>))]
-[JsonSerializable(typeof(ProtocolData.Failure[]))]
-[JsonSerializable(typeof(ProtocolData.DeleteOutcome))]
-internal sealed partial class ProtocolJson : JsonSerializerContext
-{
-}
-
-internal sealed record SelectionDto(string[]? Keep);
-
-internal sealed record ResultDto(
-    [property: JsonRequired] int Status,
-    [property: JsonRequired] string? Msg,
-    JsonElement Data);
-
-[WinRT.GeneratedBindableCustomProperty]
-public sealed partial record InstallInfo(string Root);

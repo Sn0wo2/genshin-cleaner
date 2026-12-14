@@ -224,6 +224,8 @@
     "rules.oldWebCaches.note": "仅保留最新版本 {0}, 清理旧版本网页缓存, 不影响当前登录与界面加载",
     "rules.beyondEditor.title": "BeyondAssistEditor (UGC 编辑器)",
     "rules.beyondEditor.note": "第三方 BeyondAssistEditor (UGC 编辑器) 程序文件, 清理后编辑器不可用, 可通过启动器修复还原",
+    "update.available": "发现新版本",
+    "update.open": "前往 GitHub 发布页",
     "about.open": "关于",
     "about.title": "关于 Genshin Cleaner",
     "disclaimer.title": "关于 Genshin Cleaner",

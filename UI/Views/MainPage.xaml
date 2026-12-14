@@ -50,6 +50,11 @@
                 Spacing="8"
                 VerticalAlignment="Center">
                 <Button
+                    x:Name="UpdateButton"
+                    Visibility="Collapsed"
+                    Style="{ThemeResource AccentButtonStyle}"
+                    Content="{Binding [update.available]}" />
+                <Button
                     Content="{Binding [about.open]}"
                     Click="OnAboutClick" />
                 <ComboBox

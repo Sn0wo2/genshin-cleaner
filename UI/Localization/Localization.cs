@@ -71,7 +71,6 @@ public static partial class L
         }
 
         // InvariantGlobalization builds have no per-culture data, so read the user's preferred
-        // languages from the OS profile instead of CultureInfo.CurrentUICulture
         var system = GlobalizationPreferences.Languages.Count > 0 ? GlobalizationPreferences.Languages[0] : "";
         var languagePrefix = system.Split('-', 2)[0] + "-";
         CurrentLocale = _packs.ContainsKey(system)
