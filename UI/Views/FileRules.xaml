@@ -40,13 +40,18 @@
                                        VerticalAlignment="Center" />
                         </Grid>
                     </Expander.Header>
-                    <ItemsControl ItemsSource="{Binding Files}" Margin="0,4,0,0">
-                        <ItemsControl.ItemsPanel>
-                            <ItemsPanelTemplate>
-                                <StackPanel Spacing="4" />
-                            </ItemsPanelTemplate>
-                        </ItemsControl.ItemsPanel>
-                        <ItemsControl.ItemTemplate>
+                    <ListView ItemsSource="{Binding Files}"
+                              Margin="0,4,0,0"
+                              MaxHeight="420"
+                              SelectionMode="None"
+                              ScrollViewer.HorizontalScrollMode="Disabled">
+                        <ListView.ItemContainerStyle>
+                            <Style TargetType="ListViewItem">
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                <Setter Property="Padding" Value="0" />
+                            </Style>
+                        </ListView.ItemContainerStyle>
+                        <ListView.ItemTemplate>
                             <DataTemplate>
                                 <Grid ColumnSpacing="12">
                                     <Grid.ColumnDefinitions>
@@ -70,8 +75,8 @@
                                                VerticalAlignment="Center" />
                                 </Grid>
                             </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
+                        </ListView.ItemTemplate>
+                    </ListView>
                 </Expander>
             </DataTemplate>
         </ItemsControl.ItemTemplate>
