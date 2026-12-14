@@ -6,7 +6,7 @@
 
 > Clean up removable resource files in the Genshin Impact installation directory (approximately 81.7 GB in `CNRELWin7.2.0_R49530578_S49684090_D49419538`), or move them into a resource library to free up disk space
 
-[![Genshin Impact 7.2 (PC): Reclaim 48.1 GB](.github/assets/preview.png)](https://www.bilibili.com/video/BV1F2krz3EMD)
+[![Genshin Impact 7.2 (PC): Reclaim 48.1 GB](.github/assets/preview-en.png)](https://www.bilibili.com/video/BV1F2krz3EMD)
 
 [Genshin Impact v7.2: Reclaim 48.1 GB! Open-source cleanup tool: Genshin Cleaner](https://www.bilibili.com/video/BV1F2krz3EMD) (bilibili)
 
