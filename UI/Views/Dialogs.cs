@@ -1,157 +1,103 @@
+using UI.Utils;
+using static Microsoft.UI.Reactor.Factories;
+using Microsoft.UI.Reactor;
+using Microsoft.UI.Reactor.Core;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
 
-namespace UI.Views;
+namespace UI;
 
-internal static class Dialogs
+public sealed partial class MainPage
 {
-    internal static async Task ShowUpdate(XamlRoot root, string version, string notes, Uri url)
+    private ContentDialogElement? _dialog;
+
+    private Task<ContentDialogResult> ShowAsync(string title, Element content, string primaryText, string closeText,
+        ContentDialogButton defaultButton = ContentDialogButton.None, bool primaryEnabled = true,
+        Action<ContentDialog>? configure = null)
     {
-        var dialog = new ContentDialog
+        var completion = new TaskCompletionSource<ContentDialogResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var dialog = ContentDialog(title, content, primaryText).Closed(result =>
         {
-            XamlRoot = root,
-            Title = $"{L.Text("update.available")} {version}",
-            Content = new ScrollViewer
-            {
-                MaxHeight = 420,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                Content = Utils.MarkdownView.Parse(notes ?? "")
-            },
-            PrimaryButtonText = L.Text("update.open"),
-            CloseButtonText = L.Text("dialog.cancel")
+            _dialog = null;
+            Refresh();
+            completion.TrySetResult(result);
+        });
+        if (configure != null) dialog = dialog.Set(configure);
+        _dialog = dialog with
+        {
+            IsOpen = true, CloseButtonText = closeText, DefaultButton = defaultButton,
+            IsPrimaryButtonEnabled = primaryEnabled
         };
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        Refresh();
+        return completion.Task;
+    }
+
+    private async Task ShowUpdate(string version, string notes, Uri url)
+    {
+        var content = MarkdownView.Render(notes ?? "").MaxHeight(420);
+        if (await ShowAsync($"{L.Text("update.available")} {version}", content,
+                L.Text("update.open"), L.Text("dialog.cancel")) == ContentDialogResult.Primary)
             await Windows.System.Launcher.LaunchUriAsync(url);
     }
 
-    internal static Task ShowInfo(XamlRoot root, string title, string message)
-    {
-        return new ContentDialog
-            {
-                Title = title,
-                Content = new ScrollViewer
-                {
-                    MaxHeight = 420,
-                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                    Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap }
-                },
-                CloseButtonText = L.Text("dialog.ok"),
-                XamlRoot = root
-            }
-            .ShowAsync().AsTask();
-    }
+    private Task ShowInfo(string title, string message)
+        => ShowAsync(title, ScrollViewer(TextBlock(message).TextWrapping())
+            .HorizontalScrollMode(ScrollMode.Disabled)
+            .Set(view => view.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled).MaxHeight(420), "", L.Text("dialog.ok"));
 
-    internal static async Task<bool> ConfirmAction(XamlRoot root, string action, string install, int count,
+    private async Task<bool> ConfirmAction(string action, string install, int count,
         string bytes, string? linkDir)
     {
-        var dialog = new ContentDialog
-        {
-            Title = L.Text(action + ".confirmTitle"),
-            Content = new StackPanel
+        var content = VStack(8,
+            TextBlock(install).Set(block =>
             {
-                Spacing = 8,
-                Children =
-                {
-                    new TextBlock
-                    {
-                        Text = install,
-                        FontWeight = FontWeights.Medium,
-                        TextTrimming = TextTrimming.CharacterEllipsis
-                    },
-                    new TextBlock
-                    {
-                        Text = L.Format(action + ".confirmBody", count, bytes, linkDir ?? ""),
-                        TextWrapping = TextWrapping.Wrap,
-                        Opacity = 0.8
-                    }
-                }
-            },
-            PrimaryButtonText = L.Text(action + ".primary"),
-            CloseButtonText = L.Text("dialog.cancel"),
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = root
-        };
+                block.FontWeight = FontWeights.Medium;
+                block.TextTrimming = TextTrimming.CharacterEllipsis;
+            }),
+            TextBlock(L.Format(action + ".confirmBody", count, bytes, linkDir ?? ""))
+                .TextWrapping(TextWrapping.Wrap)
+                .Opacity(.8));
 
-        if (action == "delete")
-        {
-            var resources = Application.Current.Resources;
-            dialog.Resources["AccentButtonBackground"] = resources["DangerButtonBackground"];
-            dialog.Resources["AccentButtonBackgroundPointerOver"] = resources["DangerButtonBackgroundPointerOver"];
-            dialog.Resources["AccentButtonBackgroundPressed"] = resources["DangerButtonBackgroundPressed"];
-        }
-
-        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+        var result = await ShowAsync(L.Text(action + ".confirmTitle"), content,
+            L.Text(action + ".primary"), L.Text("dialog.cancel"), ContentDialogButton.Primary,
+            configure: dialog =>
+            {
+                if (action != "delete") return;
+                var resources = Application.Current.Resources;
+                dialog.Resources["AccentButtonBackground"] = resources["DangerButtonBackground"];
+                dialog.Resources["AccentButtonBackgroundPointerOver"] = resources["DangerButtonBackgroundPointerOver"];
+                dialog.Resources["AccentButtonBackgroundPressed"] = resources["DangerButtonBackgroundPressed"];
+            });
+        return result == ContentDialogResult.Primary;
     }
 
-    internal static async Task<bool> ConfirmElevation(XamlRoot root, string action, int failureCount)
+    private async Task<bool> ConfirmElevation(string action, int failureCount)
+        => await ShowAsync(L.Text(action + ".elevateTitle"),
+            TextBlock(L.Format(action + ".elevateBody", failureCount)).TextWrapping(),
+            L.Text(action + ".elevatePrimary"), L.Text("dialog.cancel"), ContentDialogButton.Primary)
+            == ContentDialogResult.Primary;
+
+    private async Task ShowDisclaimer(bool countdown)
     {
-        return await new ContentDialog
+        var remaining = countdown ? 5 : 0;
+        var accept = L.Text("disclaimer.accept");
+        var result = ShowAsync(L.Text(countdown ? "disclaimer.title" : "about.title"),
+            MarkdownView.Render(L.Text("disclaimer.body")).MaxHeight(480),
+            countdown ? L.Format("disclaimer.countdown", remaining) : accept, "",
+            ContentDialogButton.Primary, !countdown);
+        while (remaining > 0 && !result.IsCompleted)
         {
-            Title = L.Text(action + ".elevateTitle"),
-            Content = L.Format(action + ".elevateBody", failureCount),
-            PrimaryButtonText = L.Text(action + ".elevatePrimary"),
-            CloseButtonText = L.Text("dialog.cancel"),
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = root
-        }.ShowAsync() == ContentDialogResult.Primary;
-    }
-
-    internal static async Task ShowDisclaimer(XamlRoot root, bool countdown)
-    {
-        var body = Utils.MarkdownView.Parse(L.Text("disclaimer.body"));
-        var hint = new TextBlock
-        {
-            Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
-            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
-            TextWrapping = TextWrapping.Wrap
-        };
-
-        var dialog = new ContentDialog
-        {
-            Title = L.Text(countdown ? "disclaimer.title" : "about.title"),
-            Content = new ScrollViewer
+            await Task.Delay(1000);
+            if (result.IsCompleted || _dialog == null) break;
+            remaining--;
+            _dialog = _dialog with
             {
-                MaxHeight = 480,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                Content = new StackPanel { Spacing = 12, Children = { body, hint } }
-            },
-            PrimaryButtonText = L.Text("disclaimer.accept"),
-            IsPrimaryButtonEnabled = !countdown,
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = root
-        };
-
-        DispatcherTimer? timer = null;
-        if (countdown)
-        {
-            var remaining = 5;
-            hint.Text = L.Format("disclaimer.countdown", remaining);
-            timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-            timer.Tick += (_, _) =>
-            {
-                if (--remaining > 0)
-                {
-                    hint.Text = L.Format("disclaimer.countdown", remaining);
-                    return;
-                }
-
-                timer.Stop();
-                dialog.IsPrimaryButtonEnabled = true;
-                hint.Text = "";
+                IsPrimaryButtonEnabled = remaining == 0,
+                PrimaryButtonText = remaining == 0 ? accept : L.Format("disclaimer.countdown", remaining)
             };
-            timer.Start();
+            Refresh();
         }
-
-        try
-        {
-            await dialog.ShowAsync();
-            L.AcceptDisclaimer();
-        }
-        finally
-        {
-            timer?.Stop();
-        }
+        if (await result == ContentDialogResult.Primary && countdown) L.AcceptDisclaimer();
     }
 }

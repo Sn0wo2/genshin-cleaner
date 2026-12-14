@@ -110,5 +110,4 @@ internal sealed record ResultDto(
     [property: JsonRequired] string? Msg,
     JsonElement Data);
 
-[WinRT.GeneratedBindableCustomProperty]
-public sealed partial record InstallInfo(string Root);
+public sealed record InstallInfo(string Root);

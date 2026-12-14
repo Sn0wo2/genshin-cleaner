@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -99,7 +98,6 @@ public static partial class L
         SaveSettings();
 
         LanguageChanged?.Invoke(null, EventArgs.Empty);
-        Loc.Instance.Refresh();
     }
 
     public static void AcceptDisclaimer()
@@ -182,24 +180,7 @@ public static partial class L
         return args.Length == 0 ? text : string.Format(Culture, text, args);
     }
 
-    [WinRT.GeneratedBindableCustomProperty]
     public sealed partial record Language(string Locale, string Name);
-}
-
-[WinRT.GeneratedBindableCustomProperty]
-public sealed partial class Loc : INotifyPropertyChanged
-{
-    public static Loc Instance { get; } = new();
-
-    public string this[string key] => L.Text(key);
-
-    public event PropertyChangedEventHandler? PropertyChanged;
-
-    internal void Refresh()
-    {
-        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
-        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs("Item[]"));
-    }
 }
 
 internal sealed record SettingsDto(string Language, bool DisclaimerAccepted);

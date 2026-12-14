@@ -1,71 +1,59 @@
 using Markdig;
 using Markdig.Extensions.Alerts;
-using Markdig.Syntax;
-using Markdig.Syntax.Inlines;
-using Microsoft.UI.Text;
-using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Documents;
-using Microsoft.UI.Xaml.Media;
+using Markdig.Renderers.Normalize;
+using Microsoft.UI.Reactor;
+using Microsoft.UI.Reactor.Core;
+using Microsoft.UI.Reactor.Markdown;
+using static Microsoft.UI.Reactor.Advanced.Factories;
+using static Microsoft.UI.Reactor.Factories;
 
 namespace UI.Utils;
 
 internal static class MarkdownView
 {
-    private static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder().UseAlertBlocks().DisableHtml().Build();
-
-    internal static StackPanel Parse(string markdown)
+    private static readonly MarkdownOptions Style = new()
     {
-        var body = new StackPanel { Spacing = 8 };
-        var document = Markdown.Parse(markdown, Pipeline);
-        foreach (var block in document.Descendants<Markdig.Syntax.Block>())
-        {
-            if (block is ThematicBreakBlock)
-                body.Children.Add(new Border
-                {
-                    Height = 1, Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"]
-                });
+        ParserFlags = MarkdownParserFlags.DialectGitHub | MarkdownParserFlags.NoHtml,
+        Image = (alt, _) => TextBlock(alt)
+    };
 
-            if (block is not LeafBlock { Inline: { } inline }) continue;
-            var text = new TextBlock { TextWrapping = TextWrapping.Wrap };
-            if (block is HeadingBlock)
+    private static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder()
+        .UseAlertBlocks().UsePipeTables().UseEmphasisExtras().DisableHtml().Build();
+
+    internal static Element Render(string text)
+    {
+        // https://github.com/microsoft/microsoft-ui-reactor/issues/1864
+        var parts = new List<Element>();
+        var offset = 0;
+        foreach (var alert in Markdig.Markdown.Parse(text, Pipeline).OfType<AlertBlock>())
+        {
+            var bar = alert.Kind.ToString().ToUpperInvariant() switch
             {
-                text.FontSize = 15;
-                text.FontWeight = FontWeights.SemiBold;
-            }
-            if (block.Parent is ListItemBlock item && item[0] == block)
-                text.Inlines.Add(new Run { Text = item.Parent is ListBlock { IsOrdered: true } ? $"{item.Order}.  " : "•  " });
-            if (block.Parent is AlertBlock alert)
-            {
-                text.Margin = new Thickness(12, 0, 0, 0);
-                if (alert[0] == block)
-                    text.Inlines.Add(new Run { Text = $"{alert.Kind}  ", FontWeight = FontWeights.Bold });
-            }
-            Render(inline, text.Inlines);
-            body.Children.Add(text);
+                "NOTE" => InfoBar(L.Text("alert.note")).Informational(),
+                "TIP" => InfoBar(L.Text("alert.tip")).Success(),
+                "IMPORTANT" => InfoBar(L.Text("alert.important")).Informational(),
+                "WARNING" => InfoBar(L.Text("alert.warning")).Warning(),
+                "CAUTION" => InfoBar(L.Text("alert.caution")).Error(),
+                _ => null
+            };
+            if (bar is null) continue;
+
+            var before = text[offset..alert.Span.Start].TrimEnd();
+            if (before.Length > 0) parts.Add(Markdown(before, Style));
+            offset = alert.Span.End + 1;
+
+            using var writer = new StringWriter();
+            var renderer = new NormalizeRenderer(writer);
+            Pipeline.Setup(renderer);
+            renderer.WriteChildren(alert);
+            var body = Markdown(writer.ToString().TrimEnd(), Style).Margin(0, 0, 16, 12);
+            parts.Add(bar.IsClosable(false).Content(body) with { IsOpen = true });
         }
 
-        static void Render(ContainerInline source, InlineCollection target)
-        {
-            foreach (var node in source)
-            {
-                Microsoft.UI.Xaml.Documents.Inline element = node switch
-                {
-                    EmphasisInline { DelimiterCount: 2 } => new Bold(),
-                    EmphasisInline => new Italic(),
-                    LinkInline link when Uri.TryCreate(link.Url, UriKind.Absolute, out var uri)
-                        && uri.Scheme is "http" or "https" => new Hyperlink { NavigateUri = uri },
-                    ContainerInline => new Span(),
-                    LineBreakInline => new LineBreak(),
-                    CodeInline code => new Run { Text = code.Content, FontFamily = new FontFamily("Consolas") },
-                    HtmlEntityInline entity => new Run { Text = entity.Transcoded.ToString() },
-                    _ => new Run { Text = node.ToString() }
-                };
-                if (element is Span span) Render((ContainerInline)node, span.Inlines);
-                target.Add(element);
-            }
-        }
-
-        return body;
+        var tail = text[offset..].TrimStart('\r', '\n');
+        if (tail.Length > 0) parts.Add(Markdown(tail, Style));
+        return ScrollViewer(VStack(12, parts.ToArray()).Margin(0, 4, 12, 8))
+            .HorizontalScrollMode(Microsoft.UI.Xaml.Controls.ScrollMode.Disabled)
+            .Set(view => view.HorizontalScrollBarVisibility = Microsoft.UI.Xaml.Controls.ScrollBarVisibility.Disabled);
     }
 }

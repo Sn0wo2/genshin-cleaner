@@ -1,30 +1,24 @@
-using System.ComponentModel;
-using Microsoft.UI.Xaml;
 using UI.Utils;
 
 namespace UI;
 
-internal sealed record PreviewMode(string Command, string Action, string Glyph = "\uE71B",
+internal sealed record PreviewMode(string Group, string Command, string Action, string Glyph = "\uE71B",
     string SummaryKey = "rules.selectionSummary")
 {
-    internal bool Allows(string action) => this == Clean
-        ? action is "stub" or "delete" or "link"
-        : action == Action;
-
-    internal static readonly PreviewMode Clean = new("dry", "review");
-    internal static readonly PreviewMode Unlock = new("stubs", "unstub");
+    internal static readonly PreviewMode Clean = new("Clean", "dry", "delete");
 
     internal static readonly IReadOnlyDictionary<string, PreviewMode> Modes = new Dictionary<string, PreviewMode>
     {
         ["Clean"] = Clean,
-        ["Unlock"] = Unlock,
-        ["Link"] = new("dry", "link"),
-        ["Folders"] = new("folders", "link-folder"),
-        ["Unlink"] = new("linked", "unlink", "\uE7A7"),
-        ["Compress"] = new("compressible", "compress", "\uE8B7"),
-        ["Decompress"] = new("compressed", "decompress", "\uE7A7"),
-        ["Dedupe"] = new("duplicates", "dedupe", "\uE8C8", "rules.dedupeSummary"),
-        ["Detach"] = new("hardlinks", "detach", "\uE7A7", "rules.detachSummary")
+        ["Lock"] = new("Lock", "dry", "stub", "\uE72E"),
+        ["Unlock"] = new("Lock", "stubs", "unstub", "\uE785"),
+        ["Link"] = new("Link", "dry", "link"),
+        ["Folders"] = new("Link", "folders", "link-folder"),
+        ["Unlink"] = new("Link", "linked", "unlink", "\uE7A7"),
+        ["Compress"] = new("Compress", "compressible", "compress", "\uE8B7"),
+        ["Decompress"] = new("Compress", "compressed", "decompress", "\uE7A7"),
+        ["Dedupe"] = new("Dedupe", "duplicates", "dedupe", "\uE8C8", "rules.dedupeSummary"),
+        ["Detach"] = new("Dedupe", "hardlinks", "detach", "\uE7A7", "rules.detachSummary")
     };
 }
 
@@ -53,7 +47,8 @@ public sealed class CleanerState
             {
                 Id = g.Id,
                 Params = g.Params,
-                Files = remaining.Select(f => new FileItem { Path = f.Path, Size = f.Size, Selected = f.Selected }).ToList()
+                Expanded = g.Expanded,
+                Files = remaining
             };
         }).Where(g => g.Files.Count > 0).ToList();
     }
@@ -82,31 +77,15 @@ public sealed class CleanerState
     }
 }
 
-[WinRT.GeneratedBindableCustomProperty]
-public sealed partial class RuleGroup : INotifyPropertyChanged
+public sealed class RuleGroup
 {
-    private readonly List<FileItem> _files = [];
-    private bool _updating;
-
+    internal bool Expanded { get; set; }
     internal bool CanSelectAll => Id != "updateDuplicate";
 
     public required string Id { get; init; }
     public string[] Params { get; init; } = [];
 
-    public required List<FileItem> Files
-    {
-        get => _files;
-        init
-        {
-            _files = value;
-            foreach (var f in value)
-                f.PropertyChanged += (_, e) =>
-                {
-                    if (!_updating && e.PropertyName == nameof(FileItem.Selected))
-                        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Selected)));
-                };
-        }
-    }
+    public required List<FileItem> Files { get; init; }
 
     public bool? Selected
     {
@@ -122,10 +101,7 @@ public sealed partial class RuleGroup : INotifyPropertyChanged
         set
         {
             if (value is not { } selected) return;
-            _updating = true;
-            foreach (var f in Files) f.Selected = selected;
-            _updating = false;
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Selected)));
+            foreach (var file in Files) file.Selected = selected;
         }
     }
 
@@ -133,44 +109,18 @@ public sealed partial class RuleGroup : INotifyPropertyChanged
         ? $"{Path.GetFileName(Params[0])} · {L.Rule(Id, "title")}"
         : L.Rule(Id, "title");
     public string Note => L.Rule(Id, "note", Params);
-    public Visibility NoteVisibility => Note.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
     public string Summary => L.Format("rules.groupSummary", Files.Count,
         DisplayFormat.Bytes(Files.Sum(f => f.Size)));
-
-    public event PropertyChangedEventHandler? PropertyChanged;
-
-    internal void RefreshTexts()
-    {
-        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
-    }
 }
 
-[WinRT.GeneratedBindableCustomProperty]
-public sealed partial class FileItem : INotifyPropertyChanged
+public sealed class FileItem
 {
-    private bool _selected;
     public required string Path { get; init; }
     public long Size { get; init; }
 
-    public bool Selected
-    {
-        get => _selected;
-        set
-        {
-            if (_selected == value) return;
-            _selected = value;
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Selected)));
-        }
-    }
+    public bool Selected { get; set; }
 
     public string SizeText => DisplayFormat.Bytes(Size);
     public string TooltipText => L.Format("rules.fileTooltip", Path, SizeText, Size.ToString("N0"));
-
-    public event PropertyChangedEventHandler? PropertyChanged;
-
-    internal void RefreshTexts()
-    {
-        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(TooltipText)));
-    }
 }

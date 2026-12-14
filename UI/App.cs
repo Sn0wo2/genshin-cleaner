@@ -1,0 +1,31 @@
+using Microsoft.UI.Reactor.Core;
+using Microsoft.UI.Reactor;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Media;
+using Windows.UI;
+
+namespace UI;
+
+internal static class App
+{
+    [STAThread]
+    private static void Main()
+    {
+        ReactorApp.Run<MainPage>(new WindowSpec
+        {
+            Title = L.Text("app.title"),
+            Width = 1280,
+            Height = 920,
+            Icon = WindowIcon.FromPath(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico")),
+            Backdrop = BackdropChoice.Of(BackdropKind.Mica),
+            ExtendsContentIntoTitleBar = true
+        }, _ =>
+        {
+            var resources = new ResourceDictionary();
+            resources["DangerButtonBackground"] = new SolidColorBrush(Color.FromArgb(255, 196, 43, 28));
+            resources["DangerButtonBackgroundPointerOver"] = new SolidColorBrush(Color.FromArgb(255, 209, 52, 56));
+            resources["DangerButtonBackgroundPressed"] = new SolidColorBrush(Color.FromArgb(255, 167, 33, 15));
+            Application.Current.Resources.MergedDictionaries.Add(resources);
+        });
+    }
+}
