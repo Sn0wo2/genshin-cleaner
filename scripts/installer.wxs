@@ -162,9 +162,9 @@
                 </Control>
             </Dialog>
 
-            <Publish Dialog="BrowseDlg" Control="OK" Property="_BrowseProperty" Value="[_BrowseProperty]genshin-cleaner\" Order="2" Condition="_BrowseProperty ~&gt;&gt; &quot;\&quot; AND NOT (_BrowseProperty ~&gt;&gt; &quot;\genshin-cleaner\&quot;)" />
-            <Publish Dialog="BrowseDlg" Control="OK" Property="_BrowseProperty" Value="[_BrowseProperty]\genshin-cleaner\" Order="2" Condition="_BrowseProperty AND NOT (_BrowseProperty ~&gt;&gt; &quot;\&quot;) AND NOT (_BrowseProperty ~&gt;&gt; &quot;\genshin-cleaner&quot;)" />
-            <Publish Dialog="BrowseDlg" Control="OK" Property="_BrowseProperty" Value="[_BrowseProperty]\" Order="2" Condition="_BrowseProperty AND NOT (_BrowseProperty ~&gt;&gt; &quot;\&quot;) AND _BrowseProperty ~&gt;&gt; &quot;\genshin-cleaner&quot;" />
+            <Publish Dialog="BrowseDlg" Control="OK" Property="INSTALLFOLDER" Value="[INSTALLFOLDER]genshin-cleaner\" Order="2" Condition="INSTALLFOLDER ~&gt;&gt; &quot;\&quot; AND NOT (INSTALLFOLDER ~&gt;&gt; &quot;\genshin-cleaner\&quot;)" />
+            <Publish Dialog="BrowseDlg" Control="OK" Property="INSTALLFOLDER" Value="[INSTALLFOLDER]\genshin-cleaner\" Order="2" Condition="INSTALLFOLDER AND NOT (INSTALLFOLDER ~&gt;&gt; &quot;\&quot;) AND NOT (INSTALLFOLDER ~&gt;&gt; &quot;\genshin-cleaner&quot;)" />
+            <Publish Dialog="BrowseDlg" Control="OK" Property="INSTALLFOLDER" Value="[INSTALLFOLDER]\" Order="2" Condition="INSTALLFOLDER AND NOT (INSTALLFOLDER ~&gt;&gt; &quot;\&quot;) AND INSTALLFOLDER ~&gt;&gt; &quot;\genshin-cleaner&quot;" />
         </UI>
 
         <Feature Id="MainFeature" Title="genshin-cleaner" Level="1">
