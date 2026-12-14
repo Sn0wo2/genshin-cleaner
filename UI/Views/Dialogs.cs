@@ -1,4 +1,7 @@
-using System.Text.RegularExpressions;
+using Markdig;
+using Markdig.Extensions.Alerts;
+using Markdig.Syntax;
+using Markdig.Syntax.Inlines;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -7,11 +10,8 @@ using Microsoft.UI.Xaml.Media;
 
 namespace UI.Views;
 
-internal static partial class Dialogs
+internal static class Dialogs
 {
-    [GeneratedRegex(@"(\*\*[^*]+\*\*|\[[^\]]+\]\([^)]+\))")]
-    private static partial Regex InlinePattern();
-
     internal static Task ShowInfo(XamlRoot root, string title, string message)
     {
         return new ContentDialog
@@ -87,68 +87,53 @@ internal static partial class Dialogs
     internal static async Task ShowDisclaimer(XamlRoot root, bool countdown)
     {
         var body = new StackPanel { Spacing = 8 };
-        using var reader = new StringReader(L.Text("disclaimer.body"));
-        while (reader.ReadLine() is { } raw)
+        var pipeline = new MarkdownPipelineBuilder().UseAlertBlocks().DisableHtml().Build();
+        var document = Markdown.Parse(L.Text("disclaimer.body"), pipeline);
+        foreach (var block in document.Descendants<Markdig.Syntax.Block>())
         {
-            var line = raw.Trim();
-            if (line.Length == 0) continue;
-
-            if (line.StartsWith("## ", StringComparison.Ordinal))
-            {
-                body.Children.Add(new TextBlock
-                {
-                    Text = line[3..],
-                    FontSize = 15,
-                    FontWeight = FontWeights.SemiBold,
-                    Margin = new Thickness(0, 4, 0, 0)
-                });
-            }
-            else if (line is "-" or "---" or "***")
-            {
+            if (block is ThematicBreakBlock)
                 body.Children.Add(new Border
                 {
-                    Height = 1,
-                    Margin = new Thickness(0, 2, 0, 2),
-                    Background = Application.Current.Resources.TryGetValue("DividerStrokeColorDefaultBrush",
-                        out var divider)
-                        ? (Brush)divider
-                        : null
+                    Height = 1, Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"]
                 });
-            }
-            else
+
+            if (block is not LeafBlock { Inline: { } inline }) continue;
+            var text = new TextBlock { TextWrapping = TextWrapping.Wrap };
+            if (block is HeadingBlock)
             {
-                var paragraph = new TextBlock { TextWrapping = TextWrapping.Wrap };
-                if (line.StartsWith("- ", StringComparison.Ordinal))
+                text.FontSize = 15;
+                text.FontWeight = FontWeights.SemiBold;
+            }
+            if (block.Parent is ListItemBlock item && item[0] == block)
+                text.Inlines.Add(new Run { Text = item.Parent is ListBlock { IsOrdered: true } ? $"{item.Order}.  " : "•  " });
+            if (block.Parent is AlertBlock alert)
+            {
+                text.Margin = new Thickness(12, 0, 0, 0);
+                if (alert[0] == block)
+                    text.Inlines.Add(new Run { Text = $"{alert.Kind}  ", FontWeight = FontWeights.Bold });
+            }
+            Render(inline, text.Inlines);
+            body.Children.Add(text);
+        }
+
+        static void Render(ContainerInline source, InlineCollection target)
+        {
+            foreach (var node in source)
+            {
+                Microsoft.UI.Xaml.Documents.Inline element = node switch
                 {
-                    paragraph.Inlines.Add(new Run { Text = "•  " });
-                    line = line[2..];
-                }
-
-                foreach (var segment in InlinePattern().Split(line))
-                {
-                    if (segment.Length == 0) continue;
-
-                    if (segment.StartsWith("**", StringComparison.Ordinal) &&
-                        segment.EndsWith("**", StringComparison.Ordinal))
-                    {
-                        paragraph.Inlines.Add(new Bold { Inlines = { new Run { Text = segment[2..^2] } } });
-                    }
-                    else if (segment.StartsWith('[') && segment.EndsWith(')') &&
-                             segment.IndexOf("](", StringComparison.Ordinal) is > 1 and var end)
-                    {
-                        var link = new Hyperlink { NavigateUri = new Uri(segment[(end + 2)..^1]) };
-                        if (Application.Current.Resources.TryGetValue("AccentTextFillColorPrimaryBrush", out var accent))
-                            link.Foreground = (Brush)accent;
-                        link.Inlines.Add(new Run { Text = segment[1..end] });
-                        paragraph.Inlines.Add(link);
-                    }
-                    else
-                    {
-                        paragraph.Inlines.Add(new Run { Text = segment });
-                    }
-                }
-
-                body.Children.Add(paragraph);
+                    EmphasisInline { DelimiterCount: 2 } => new Bold(),
+                    EmphasisInline => new Italic(),
+                    LinkInline link when Uri.TryCreate(link.Url, UriKind.Absolute, out var uri)
+                        && uri.Scheme is "http" or "https" => new Hyperlink { NavigateUri = uri },
+                    ContainerInline => new Span(),
+                    LineBreakInline => new LineBreak(),
+                    CodeInline code => new Run { Text = code.Content, FontFamily = new FontFamily("Consolas") },
+                    HtmlEntityInline entity => new Run { Text = entity.Transcoded.ToString() },
+                    _ => new Run { Text = node.ToString() }
+                };
+                if (element is Span span) Render((ContainerInline)node, span.Inlines);
+                target.Add(element);
             }
         }
 
