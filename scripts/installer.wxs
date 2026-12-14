@@ -7,7 +7,7 @@
 
     <Package Name="genshin-cleaner"
              Manufacturer="Me0wo"
-             Version="1.0.3.0"
+             Version="$(var.Version)" ProductCode="$(var.ProductCode)"
              UpgradeCode="43248bb9-5e7b-4c9c-a093-0ce03f5468af"
              Scope="perUserOrMachine"
              Compressed="yes">

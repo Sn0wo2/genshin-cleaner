@@ -7,10 +7,9 @@
         <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
         <RootNamespace>UI</RootNamespace>
         <ApplicationManifest>app.manifest</ApplicationManifest>
-        <Platforms>x86;x64;ARM64</Platforms>
+        <Platforms>x64;ARM64</Platforms>
         <Platform Condition="'$(Platform)' == '' Or '$(Platform)' == 'AnyCPU'">x64</Platform>
         <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-$(Platform.ToLowerInvariant())</RuntimeIdentifier>
-        <GoArch Condition="'$(Platform)' == 'x86'">386</GoArch>
         <GoArch Condition="'$(Platform)' == 'x64'">amd64</GoArch>
         <GoArch Condition="'$(Platform)' == 'ARM64'">arm64</GoArch>
         <PublishProfile Condition="Exists('Properties\PublishProfiles\win-$(Platform).pubxml')">win-$(Platform).pubxml</PublishProfile>
@@ -25,6 +24,10 @@
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
         <BackendVersion Condition="'$(BackendVersion)' == ''">0.0.0</BackendVersion>
     </PropertyGroup>
+    <ItemGroup>
+        <AssemblyMetadata Include="BackendVersion" Value="$(BackendVersion)" />
+        <EmbeddedResource Include="..\.github\ISSUE_TEMPLATE\bug_report*.md" LogicalName="%(Filename)%(Extension)" />
+    </ItemGroup>
 
     <ItemGroup>
         <Content Include="Assets\**\*.png" CopyToOutputDirectory="PreserveNewest"/>
@@ -49,10 +52,11 @@
         <PackageReference Include="Microsoft.WindowsAppSDK.Runtime" Version="2.7.2"/>
     </ItemGroup>
 
-    <PropertyGroup Condition="'$(SelfContained)' == 'true'">
-        <!-- NativeAOT compiles the managed runtime into the exe; the lite build stays
-             framework-dependent and untrimmed -->
-        <PublishAot>true</PublishAot>
+    <PropertyGroup>
+        <PublishAot Condition="'$(PublishAot)' == '' And '$(SelfContained)' == 'true'">true</PublishAot>
+    </PropertyGroup>
+
+    <PropertyGroup Condition="'$(PublishAot)' == 'true'">
         <OptimizationPreference>Size</OptimizationPreference>
         <InvariantGlobalization>true</InvariantGlobalization>
         <UseSystemResourceKeys>true</UseSystemResourceKeys>
@@ -61,17 +65,20 @@
         <CsWinRTAotWarningLevel>2</CsWinRTAotWarningLevel>
     </PropertyGroup>
 
-    <Target Name="GenerateBackendManifest" BeforeTargets="BuildGoBackend" Condition="'$(DesignTimeBuild)' != 'true' AND '$(DotNetBuildPass)' == ''" Inputs="..\backend.manifest" Outputs="..\cmd\genshin-cleaner\rsrc_windows_$(GoArch).syso">
+    <Target Name="GenerateBackendManifest" BeforeTargets="BuildGoBackend" Condition="'$(BackendPath)' == '' AND '$(DesignTimeBuild)' != 'true' AND '$(DotNetBuildPass)' == ''" Inputs="..\backend.manifest" Outputs="..\cmd\genshin-cleaner\rsrc_windows_$(GoArch).syso">
         <Exec Command="go tool rsrc -arch $(GoArch) -manifest backend.manifest -o cmd/genshin-cleaner/rsrc_windows_$(GoArch).syso" WorkingDirectory=".."/>
     </Target>
 
-    <Target Name="BuildGoBackend" BeforeTargets="BeforeBuild" Condition="'$(DesignTimeBuild)' != 'true' AND '$(DotNetBuildPass)' == ''">
+    <Target Name="BuildGoBackend" BeforeTargets="BeforeBuild" Condition="'$(BackendPath)' == '' AND '$(DesignTimeBuild)' != 'true' AND '$(DotNetBuildPass)' == ''">
         <Exec Command="go build -mod=readonly -trimpath -ldflags &quot;-s -w -X main.buildVersion=$(BackendVersion)&quot; -o &quot;$(OutDir)genshin-cleaner-backend.exe&quot; ../cmd/genshin-cleaner" EnvironmentVariables="GOOS=windows;GOARCH=$(GoArch);CGO_ENABLED=0"/>
     </Target>
 
     <Target Name="IncludeBackendInPublish" AfterTargets="ComputeFilesToPublish">
+        <PropertyGroup>
+            <BackendPath Condition="'$(BackendPath)' == ''">$(OutDir)genshin-cleaner-backend.exe</BackendPath>
+        </PropertyGroup>
         <ItemGroup>
-            <ResolvedFileToPublish Include="$(OutDir)genshin-cleaner-backend.exe" RelativePath="genshin-cleaner-backend.exe"/>
+            <ResolvedFileToPublish Include="$(BackendPath)" RelativePath="genshin-cleaner-backend.exe"/>
         </ItemGroup>
     </Target>
 </Project>

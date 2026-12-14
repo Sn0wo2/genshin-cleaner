@@ -67,7 +67,7 @@ public sealed class Backend(string exePath)
 
         try
         {
-            var args = new List<string> { action, "--json" };
+            var args = new List<string> { action, "--json", "--log-format", "json" };
             if (!string.IsNullOrEmpty(root)) args.AddRange((string[])["--root", root]);
             if (!string.IsNullOrEmpty(linkDir)) args.AddRange((string[])["--link-dir", linkDir]);
             if (selection is not null)

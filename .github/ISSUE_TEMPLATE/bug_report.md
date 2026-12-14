@@ -8,24 +8,24 @@ assignees: ''
 
 ## Description
 
-Briefly describe the problem
+<!-- Briefly describe the problem -->
 
 ## Steps to reproduce
 
-List the steps needed to reproduce the issue. Include a minimal example if possible
+<!-- List the steps needed to reproduce the issue. Include a minimal example if possible -->
 
 ## Expected behavior
 
-What did you expect to happen?
+<!-- What did you expect to happen? -->
 
 ## Actual behavior
 
-What happened instead?
+<!-- What happened instead? -->
 
 ## Environment
 
-Include the project version and any relevant platform or configuration details
+<!-- environment: Include app and OS versions -->
 
 ## Additional context
 
-Include relevant logs, screenshots, or links. Remove secrets and personal information before posting
+<!-- Attach sanitized logs or screenshots -->

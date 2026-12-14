@@ -64,8 +64,6 @@ jobs:
       - name: Build WinUI and backend (x64)
         run: dotnet build UI/genshin-cleanner-ui.csproj -nologo -c Release -p:Platform=x64 -p:RuntimeIdentifier=win-x64
 
-      - name: Build WinUI and backend (x86)
-        run: dotnet build UI/genshin-cleanner-ui.csproj -nologo -c Release -p:Platform=x86 -p:RuntimeIdentifier=win-x86
 
   autofix:
     needs: check

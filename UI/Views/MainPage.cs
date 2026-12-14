@@ -45,6 +45,7 @@ public sealed partial class MainPage : Component
 
     private void OnLanguageChanged(object? sender, EventArgs e)
     {
+        _ = Task.Run(() => Diagnostics.Log("language"));
         _window.Title = L.Text("app.title");
         Refresh();
     }
@@ -88,6 +89,7 @@ public sealed partial class MainPage : Component
             if (_state.Busy || !ReferenceEquals(rules, _state.Rules)) return;
 
             actionStarted = needsRefresh = true;
+            _ = Task.Run(() => Diagnostics.Log("apply"));
             SetBusy(action + ".progress");
             var result = await _backend.Act(action, root, files, linkDir, NewUiProgress());
             needsRefresh = result.Status is not 201;
@@ -123,6 +125,7 @@ public sealed partial class MainPage : Component
         }
         catch (Exception ex)
         {
+            _ = Task.Run(() => Diagnostics.Log("apply", ex.HResult));
             await ShowInfo(L.Text("error.title"), ex.ToString());
         }
         finally
@@ -144,10 +147,12 @@ public sealed partial class MainPage : Component
         {
             if (!browse && !File.Exists(BackendPath))
             {
+                _ = Task.Run(() => Diagnostics.Log("backend-missing"));
                 await ShowInfo(L.Text("scan.backendMissingTitle"), L.Text("scan.backendMissingBody"));
                 return;
             }
 
+            _ = Task.Run(() => Diagnostics.Log("scan"));
             SetBusy("scan.progress");
             if (!browse)
             {
@@ -191,6 +196,7 @@ public sealed partial class MainPage : Component
         }
         catch (Exception ex)
         {
+            _ = Task.Run(() => Diagnostics.Log("scan", ex.HResult));
             await ShowInfo(L.Text("scan.failedTitle"), ex.ToString());
             return;
         }
@@ -223,6 +229,7 @@ public sealed partial class MainPage : Component
 
         _state.Rules = [];
         _previewError = null;
+        _ = Task.Run(() => Diagnostics.Log("preview"));
         SetBusy("review.loading");
         try
         {
@@ -230,8 +237,9 @@ public sealed partial class MainPage : Component
             if (result.Succeeded) _state.Rules = ProtocolData.RuleGroups(result.Data);
             else _previewError = "review.dryRunFailedTitle";
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            _ = Task.Run(() => Diagnostics.Log("preview", ex.HResult));
             _previewError = "review.dryRunFailedTitle";
         }
         finally

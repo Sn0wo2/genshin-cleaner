@@ -1,4 +1,4 @@
-<WixLocalization Culture="en-US" Codepage="1252" xmlns="http://wixtoolset.org/schemas/v4/wxl">
+<WixLocalization Culture="en-US" Codepage="936" xmlns="http://wixtoolset.org/schemas/v4/wxl">
     <String Id="DowngradeErrorMessage" Value="A newer version of [ProductName] is already installed." />
     <String Id="BlockUserScopeError" Value="A machine-wide installation of [ProductName] was detected. Uninstall it first, or choose &quot;All users&quot; to upgrade." />
     <String Id="BlockMachineScopeError" Value="A per-user installation of [ProductName] was detected. Uninstall it first, or choose &quot;Just me&quot; to upgrade." />

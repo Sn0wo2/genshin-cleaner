@@ -1,3 +1,4 @@
+using UI.Utils;
 using Microsoft.UI.Reactor.Core;
 using Microsoft.UI.Reactor;
 using Microsoft.UI.Xaml;
@@ -11,6 +12,9 @@ internal static class App
     [STAThread]
     private static void Main()
     {
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            Diagnostics.Log("unhandled", (e.ExceptionObject as Exception)?.HResult);
+        _ = Task.Run(() => Diagnostics.Log("startup"));
         ReactorApp.Run<MainPage>(new WindowSpec
         {
             Title = L.Text("app.title"),
@@ -21,6 +25,7 @@ internal static class App
             ExtendsContentIntoTitleBar = true
         }, _ =>
         {
+            Application.Current.UnhandledException += (_, e) => Diagnostics.Log("unhandled", e.Exception?.HResult);
             var resources = new ResourceDictionary();
             resources["DangerButtonBackground"] = new SolidColorBrush(Color.FromArgb(255, 196, 43, 28));
             resources["DangerButtonBackgroundPointerOver"] = new SolidColorBrush(Color.FromArgb(255, 209, 52, 56));

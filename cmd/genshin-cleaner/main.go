@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -22,7 +24,33 @@ import (
 	"github.com/spf13/cobra"
 )
 
+type protocolWriter struct {
+	io.Writer
+	continued bool
+}
+
+func (w *protocolWriter) Write(data []byte) (int, error) {
+	payload := data
+	if !w.continued {
+		payload = bytes.TrimLeft(data, " ")
+	}
+	w.continued = len(data) > 0 && data[len(data)-1] != '\n'
+	n, err := w.Writer.Write(payload)
+	return len(data) - len(payload) + n, err
+}
+
 func main() {
+	protocol := caelum.DefaultConfig()
+	protocol.DisableCaller = true
+	protocol.Stacktrace = []caelum.Level{}
+	protocol.Writers = []caelum.Writer{{Target: caelum.WriterTargetBuffered, Format: caelum.FormatCompact,
+		Compact: &caelum.Formatter{DisableTime: true, ColorDepth: caelum.ColorDepthNoColor, Style: &caelum.Style{}}}}
+	protocol.Writer = &protocolWriter{Writer: os.Stderr}
+	diagnostic, err := caelum.New(protocol)
+	if err != nil {
+		os.Exit(1)
+	}
+
 	cmd := &cobra.Command{
 		Use:           "genshin-cleaner-backend",
 		Short:         "Clean removable Genshin Impact resource files",
@@ -31,6 +59,8 @@ func main() {
 		SilenceUsage:  true,
 	}
 
+	logFormat := cmd.PersistentFlags().String("log-format", "text", "console log format: text or json")
+	logLevel := cmd.PersistentFlags().String("log-level", "info", "minimum log level: trace, debug, info, warn, error")
 	cmd.PersistentFlags().String("root", "", "path to the game directory or its parent")
 	cmd.PersistentFlags().Bool("json", false, "write the result as JSON")
 	cmd.PersistentFlags().String("output", "", "write the JSON result to a file instead of stdout")
@@ -174,14 +204,46 @@ func main() {
 			return b.String()
 		}
 
+		const (
+			statusOK      = 200
+			statusFailed  = 201
+			statusPartial = 202
+
+			wireVersion = 1
+		)
+
+		started := time.Now()
+		source := caelum.String("source", "backend")
+		operation := caelum.String("action", string(action))
 		emit := func(res result) error {
-			if !jsonMode {
-				_, err := fmt.Fprintln(cmd.OutOrStdout(), renderResult(res))
-
-				return err
+			level := caelum.LevelInfo
+			switch res.Status {
+			case statusPartial:
+				level = caelum.LevelWarn
+			case statusFailed:
+				level = caelum.LevelError
 			}
+			fields := []caelum.Field{
+				source, operation, caelum.String("stage", stage), caelum.Int("status", res.Status),
+				caelum.Int64("duration_ms", time.Since(started).Milliseconds()),
+			}
+			if data := res.Data; data != nil {
+				if action == actionList {
+					fields = append(fields, caelum.Int("installs", len(data.Genshins)))
+				}
+				if action == actionUpdate {
+					fields = append(fields, caelum.Bool("update_available", data.Update != nil))
+				}
+				if data.totals != nil {
+					fields = append(fields, caelum.Int("total_items", data.TotalItems), caelum.Int64("total_bytes", data.TotalBytes))
+				}
+				if data.mutationData != nil {
+					fields = append(fields, caelum.Int("done_items", data.DoneItems), caelum.Int64("freed_bytes", data.FreedBytes))
+				}
+			}
+			_ = caelum.Log(level, "operation_result", fields...)
 
-			if res.Data != nil && res.Data.failed != nil {
+			if jsonMode && res.Data != nil && res.Data.failed != nil {
 				failures := []failure{}
 
 				var walk func(error)
@@ -217,28 +279,35 @@ func main() {
 				res.Data.Failed = &failures
 			}
 
-			data, err := json.Marshal(res)
+			var message string
+			if jsonMode {
+				data, err := json.Marshal(res)
+				if err != nil {
+					return err
+				}
+				message = string(data)
+			} else {
+				message = renderResult(res)
+			}
+			destination := cmd.OutOrStdout()
+			if jsonMode && output != "" {
+				file, err := os.OpenFile(output, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+				if err != nil {
+					return err
+				}
+				defer file.Close()
+				destination = file
+			}
+			replyConfig := protocol
+			replyConfig.Capacity = max(65536, len(message)+1024)
+			replyConfig.Writer = &protocolWriter{Writer: destination}
+			reply, err := caelum.New(replyConfig)
 			if err != nil {
 				return err
 			}
-
-			data = append(data, '\n')
-			if output != "" {
-				return os.WriteFile(output, data, 0o600)
-			}
-
-			_, err = cmd.OutOrStdout().Write(data)
-
-			return err
+			defer reply.Close()
+			return reply.Info(message)
 		}
-
-		const (
-			statusOK      = 200
-			statusFailed  = 201
-			statusPartial = 202
-
-			wireVersion = 1
-		)
 
 		setupError := func(err error) error {
 			if emitErr := emit(result{Status: statusFailed, Msg: err.Error()}); emitErr != nil {
@@ -250,20 +319,64 @@ func main() {
 			return err
 		}
 
+		level, err := caelum.ParseLevel(*logLevel)
+		if err != nil {
+			return setupError(err)
+		}
 		cfg := caelum.DefaultConfig()
+		cfg.Filter = level.String()
+		if level != caelum.LevelTrace {
+			cfg.Stacktrace = []caelum.Level{}
+		}
 		cfg.Writer = cmd.ErrOrStderr()
-		cfg.Writers = []caelum.Writer{{Target: caelum.WriterTargetBuffered, Format: caelum.FormatJSON}}
+		switch *logFormat {
+		case "text":
+			cfg.Writers = []caelum.Writer{{Target: caelum.WriterTargetBuffered, Format: caelum.FormatCompact}}
+		case "json":
+			cfg.Writers = []caelum.Writer{{Target: caelum.WriterTargetBuffered, Format: caelum.FormatJSON}}
+		default:
+			return setupError(errors.New("--log-format must be text or json"))
+		}
+		logPath := func() string {
+			local, err := os.UserCacheDir()
+			if err != nil {
+				return ""
+			}
+			dir := filepath.Join(local, "genshin-cleaner", "logs")
+			if os.MkdirAll(dir, 0o700) != nil {
+				return ""
+			}
+			path := filepath.Join(dir, started.Format("backend-2006-01-02.jsonl"))
+			if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+				entries, _ := os.ReadDir(dir)
+				cutoff := started.AddDate(0, 0, -6).Format("backend-2006-01-02.jsonl")
+				for _, entry := range entries {
+					name := entry.Name()
+					if _, err := time.Parse("backend-2006-01-02.jsonl", name); err == nil && name < cutoff && !entry.IsDir() {
+						_ = os.Remove(filepath.Join(dir, name))
+					}
+				}
+			}
+			return path
+		}()
+		if logPath != "" {
+			cfg.Writers = append(cfg.Writers, caelum.Writer{Target: caelum.WriterTargetFile, Format: caelum.FormatJSON,
+				File: &caelum.FileConfig{Path: logPath, Rotation: caelum.RotationNone}})
+		}
 
 		logger, err := caelum.Init(cfg)
+		if err != nil && logPath != "" {
+			cfg.Writers = cfg.Writers[:1]
+			logger, err = caelum.Init(cfg)
+		}
 		if err != nil {
 			return setupError(err)
 		}
 
-		defer func() {
-			_ = logger.Flush()
-			_ = logger.Close()
-		}()
+		defer logger.Close()
 
+		_ = caelum.Debug("operation_start", source, operation, caelum.String("version", buildVersion),
+			caelum.Bool("json", jsonMode), caelum.Bool("output_file", output != ""), caelum.Bool("mutating", action.Mutates()))
 		if output != "" && !jsonMode {
 			return setupError(errors.New("--output requires --json"))
 		}
@@ -381,7 +494,11 @@ func main() {
 				return result{statusOK, msg, &data}
 			}
 
-			games, failedScan := game.Discover(root, func(err error) { _ = caelum.Warn(err.Error()) })
+			scanStart := time.Now()
+			_ = caelum.Trace("discovery_start", source, operation, caelum.Bool("explicit_root", root != ""))
+			games, failedScan := game.Discover(root, func(err error) { _ = caelum.Warn(err.Error(), source, operation) })
+			_ = caelum.Debug("discovery_result", source, operation, caelum.Int("installs", len(games)),
+				caelum.Bool("failed", failedScan != nil), caelum.Int64("duration_ms", time.Since(scanStart).Milliseconds()))
 
 			status := statusOK
 			if failedScan != nil {
@@ -415,8 +532,6 @@ func main() {
 
 			var last time.Time
 
-			stderr := cmd.ErrOrStderr()
-
 			report, err := cleaner.Run(*data.Genshin, action, selection, linkDir, func(force bool, filesDone, filesTotal int, doneBytes, totalBytes int64) {
 				if !force {
 					now := time.Now()
@@ -427,8 +542,23 @@ func main() {
 					last = now
 				}
 
-				_, _ = fmt.Fprintf(stderr, "@progress {\"bytesDone\":%d,\"bytesTotal\":%d,\"filesDone\":%d,\"filesTotal\":%d,\"msg\":\"progress\"}\n",
-					doneBytes, totalBytes, filesDone, filesTotal)
+				if jsonMode && level == caelum.LevelTrace {
+					_ = caelum.Trace("progress", source, operation, caelum.Int("done_items", filesDone),
+						caelum.Int("total_items", filesTotal), caelum.Int64("done_bytes", doneBytes), caelum.Int64("total_bytes", totalBytes))
+				}
+				if jsonMode {
+					data, _ := json.Marshal(struct {
+						BytesDone  int64  `json:"bytesDone"`
+						BytesTotal int64  `json:"bytesTotal"`
+						FilesDone  int    `json:"filesDone"`
+						FilesTotal int    `json:"filesTotal"`
+						Msg        string `json:"msg"`
+					}{doneBytes, totalBytes, filesDone, filesTotal, "progress"})
+					_ = diagnostic.Info("@progress " + string(data))
+				} else {
+					_ = caelum.Info("progress", source, operation, caelum.Int("done_items", filesDone),
+						caelum.Int("total_items", filesTotal), caelum.Int64("done_bytes", doneBytes), caelum.Int64("total_bytes", totalBytes))
+				}
 			})
 			if err != nil {
 				return result{Status: statusFailed, Msg: err.Error()}
@@ -532,12 +662,15 @@ func main() {
 
 	if err := cmd.Execute(); err != nil {
 		if emittedExitCode != 0 {
+			_ = diagnostic.Close()
 			os.Exit(emittedExitCode)
 		}
 
-		fmt.Fprintln(os.Stderr, err)
+		_ = diagnostic.Error(err.Error())
+		_ = diagnostic.Close()
 		os.Exit(1)
 	}
+	_ = diagnostic.Close()
 }
 
 var buildVersion = "0.0.0"

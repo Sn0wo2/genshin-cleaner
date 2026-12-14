@@ -25,6 +25,7 @@ public sealed partial class MainPage
         }
         finally
         {
+            if (_release == null) _ = Task.Run(() => Utils.Diagnostics.Log("update-failed"));
             _checkedUpdate = true;
             _checkingUpdate = false;
             Refresh();
@@ -43,6 +44,7 @@ public sealed partial class MainPage
                 : _release is { Update: null } ? "update.current" : "update.retry";
             actions.Add(Button(L.Text(label), async () => await CheckUpdate()).IsEnabled(!_checkingUpdate));
         }
+        actions.Add(Button(L.Text("issue.open"), async () => await ShowIssue()).IsEnabled(!_state.Busy));
         actions.Add(Button(L.Text("about.open"), async () => await ShowDisclaimer(false)));
         var languages = L.Languages.ToArray();
         actions.Add(ComboBox(languages.Select(l => l.Name).ToArray(),

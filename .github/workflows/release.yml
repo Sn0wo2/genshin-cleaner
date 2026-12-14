@@ -72,6 +72,7 @@ jobs:
       - &install_wix
         name: Install WiX
         run: |
+          echo "$(cygpath -w /usr/bin)" >> "$GITHUB_PATH"
           dotnet tool install --global wix --version 7.0.1
           echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
 

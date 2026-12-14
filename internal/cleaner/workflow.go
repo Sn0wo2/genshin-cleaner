@@ -2149,7 +2149,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 		freed = res.MovedBytes
 
 		_ = caelum.Info(fmt.Sprintf("link: moved %d, already linked %d, moved %d bytes",
-			res.Linked, res.Already, res.MovedBytes))
+			res.Linked, res.Already, res.MovedBytes), caelum.String("source", "backend"))
 	case Unlink:
 		unlink := func(g game.Game, paths []string, prog func(int, int, int64, int64)) ([]string, error) {
 			st, index, err := linkIndex(g)
@@ -2340,7 +2340,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 		mutationErr = errors.Join(mutationErr, err)
 		done = len(unlinked)
 
-		_ = caelum.Info(fmt.Sprintf("unlink: moved back %d independent copies", len(unlinked)))
+		_ = caelum.Info(fmt.Sprintf("unlink: moved back %d independent copies", len(unlinked)), caelum.String("source", "backend"))
 	case Unstub:
 		unstubManifests := func(g game.Game, paths []string) (int, error) {
 			backup := storage.VersionBackup(g)
@@ -2454,7 +2454,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 		changed, err := unstubManifests(g, handled)
 		mutationErr = errors.Join(mutationErr, err)
 
-		_ = caelum.Info(fmt.Sprintf("manifests updated: %d", changed))
+		_ = caelum.Info(fmt.Sprintf("manifests updated: %d", changed), caelum.String("source", "backend"))
 	case Stub, Delete:
 		if recorded, rerr := stubbedPaths(g); rerr == nil {
 			stubbed = append(stubbed, recorded...)
@@ -2903,7 +2903,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 			freed += sync.RemovedBytes
 
 			_ = caelum.Info(fmt.Sprintf("persist manifests synchronized: manifests=%d entries=%d removed=%d files/%d bytes kept=%d revision=%s(%s) (backup: %s)",
-				sync.Manifests, sync.Entries, sync.RemovedCount, sync.RemovedBytes, sync.KeptCount, sync.Revision, sync.RevisionSource, sync.Backup))
+				sync.Manifests, sync.Entries, sync.RemovedCount, sync.RemovedBytes, sync.KeptCount, sync.Revision, sync.RevisionSource, sync.Backup), caelum.String("source", "backend"))
 		}
 	case Dry, Stubs, Linked, Duplicates, Hardlinks, Folders, Compressible, Compressed, Dedupe, Detach:
 	}
@@ -2918,7 +2918,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 	report.Failed = errors.Join(scanErr, mutationErr)
 
 	if stubbedInstead > 0 {
-		_ = caelum.Info(fmt.Sprintf("%d manifest-tracked media file(s) kept as stubs instead of being deleted", stubbedInstead))
+		_ = caelum.Info(fmt.Sprintf("%d manifest-tracked media file(s) kept as stubs instead of being deleted", stubbedInstead), caelum.String("source", "backend"))
 	}
 
 	return report, nil

@@ -10,7 +10,6 @@ builds:
       - windows
     goarch:
       - amd64
-      - "386"
     flags:
       - -mod=readonly
       - -trimpath
@@ -18,15 +17,41 @@ builds:
       - -s -w -X main.buildVersion={{.Version}}
     hooks:
       post:
-        - '{{ if eq .Arch "amd64" }}node scripts/pack.js x64 --version "{{ .Version }}" --output "dist/Installer/genshin-cleaner-{{ .Version }}-x64.msi" --portable "dist/Portable/genshin-cleaner-{{ .Version }}-portable-x64.zip" --languages "dist/Portable/genshin-cleaner-{{ .Version }}-languages-x64.zip"{{ end }}'
-        - '{{ if eq .Arch "amd64" }}node scripts/pack.js x86 --version "{{ .Version }}" --output "dist/Installer/genshin-cleaner-{{ .Version }}-x86.msi" --portable "dist/Portable/genshin-cleaner-{{ .Version }}-portable-x86.zip" --languages "dist/Portable/genshin-cleaner-{{ .Version }}-languages-x86.zip"{{ end }}'
-        - '{{ if eq .Arch "amd64" }}node scripts/pack.js x64 --version "{{ .Version }}" --self-contained false --output "dist/Installer/genshin-cleaner-{{ .Version }}-lite-x64.msi" --portable "dist/Portable/genshin-cleaner-{{ .Version }}-portable-lite-x64.zip"{{ end }}'
-        - '{{ if eq .Arch "amd64" }}node scripts/pack.js x86 --version "{{ .Version }}" --self-contained false --output "dist/Installer/genshin-cleaner-{{ .Version }}-lite-x86.msi" --portable "dist/Portable/genshin-cleaner-{{ .Version }}-portable-lite-x86.zip"{{ end }}'
+        - cmd: |
+            bash -ec '
+              export MSYS2_ARG_CONV_EXCL="//" PATH="/mingw64/bin:/usr/bin:$PATH"
+              shopt -s globstar nullglob
+              mkdir -p dist/Installer dist/Portable
+              for variant in x64 jit-x64 lite-x64; do
+                aot=false
+                bundled=true
+                if [[ $variant == x64 ]]; then aot=true; fi
+                if [[ $variant == lite-x64 ]]; then bundled=false; fi
+                work="dist/ui-$variant"
+                rm -rf "$work"
+                publish="$work/genshin-cleaner"
+                dotnet publish UI/genshin-cleanner-ui.csproj -nologo -c Release -r win-x64 -p:Platform=x64 -p:Version={{ .Major }}.{{ .Minor }}.{{ .Patch }}.0 -p:BackendVersion={{ .Version }} -p:BackendPath="{{ .Path }}" --self-contained "$bundled" -p:WindowsAppSDKSelfContained="$bundled" -p:PublishAot="$aot" -o "$publish"
+                test -f "$publish/genshin-cleaner.pri"
+                test -f "$publish/genshin-cleaner-backend.exe"
+                rm -f "$publish"/**/*.pdb
+                if [[ $variant == x64 ]]; then
+                  "$SYSTEMROOT/System32/tar.exe" -a -cf dist/Portable/genshin-cleaner_portable-x64.zip -C "$work" genshin-cleaner
+                fi
+                id=$(openssl rand -hex 16)
+                product="${id:0:8}-${id:8:4}-4${id:13:3}-8${id:17:3}-${id:20}"
+                for culture in zh-CN en-US; do
+                  wix build -nologo -pdbtype none -arch x64 -culture "$culture" -loc "scripts/installer.$culture.wxl" -ext WixToolset.UI.wixext/7.0.1 -d "PUBLISH=$(cygpath -aw "$publish")" -d "ProductCode=$product" -d Version={{ .Major }}.{{ .Minor }}.{{ .Patch }}.0 -o "$work/$culture.msi" scripts/installer.wxs
+                done
+                cscript.exe //nologo scripts/localize-msi.js "$(cygpath -aw "$work/zh-CN.msi")" "$(cygpath -aw "$work/en-US.msi")"
+                mv "$work/zh-CN.msi" "dist/Installer/genshin-cleaner_$variant.msi"
+                rm -rf "$work"
+              done
+            '
+          output: true
 
 before:
   hooks:
     - go tool rsrc -arch amd64 -manifest backend.manifest -o cmd/genshin-cleaner/rsrc_windows_amd64.syso
-    - go tool rsrc -arch 386 -manifest backend.manifest -o cmd/genshin-cleaner/rsrc_windows_386.syso
 
 archives:
   - formats: [zip]
@@ -79,19 +104,23 @@ release:
 
     <!-- ### 其他改进 -->
 
-    > [!CAUTION]
-    > **请慎重清理影响游戏体验的「MusicGame 音频」和「音频资源包」!**
-    >
-    > 游戏更新或资源完整性校验仍可能导致已清理资源被重新下载
+    ### 系统要求
+
+    - GUI: Windows 10 1809 (Build 17763) 或更高版本 (x64)
+    - CLI: Windows 10 或更高版本 (x64)
 
     ### 下载建议
 
     > [!TIP]
-    > 在大部分情况下你应该下载 [`genshin-cleaner-{{ .Version }}-x64.msi`](https://github.com/Sn0wo2/genshin-cleaner/releases/download/{{ .Tag }}/genshin-cleaner-{{ .Version }}-x64.msi)
+    > 在大部分情况下你应该下载 [`genshin-cleaner_x64.msi`](https://github.com/Sn0wo2/genshin-cleaner/releases/download/{{ .Tag }}/genshin-cleaner_x64.msi)
     >
-    > 如果你不喜欢安装程序, 也可以下载便携版 [`genshin-cleaner-{{ .Version }}-portable-x64.zip`](https://github.com/Sn0wo2/genshin-cleaner/releases/download/{{ .Tag }}/genshin-cleaner-{{ .Version }}-portable-x64.zip)
+    > 免安装便携版: [`genshin-cleaner_portable-x64.zip`](https://github.com/Sn0wo2/genshin-cleaner/releases/download/{{ .Tag }}/genshin-cleaner_portable-x64.zip)
     >
-    > `lite` 版本不内置运行时, 需提前安装 [.NET Desktop Runtime 10.0](https://dotnet.microsoft.com/download/dotnet/10.0/runtime) 与 [Windows App SDK Runtime](https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads)
+    > 如遇 NativeAOT 兼容性问题, 请尝试内置运行时的 JIT 版本: [`genshin-cleaner_jit-x64.msi`](https://github.com/Sn0wo2/genshin-cleaner/releases/download/{{ .Tag }}/genshin-cleaner_jit-x64.msi)
+    >
+    > 轻量版 [`genshin-cleaner_lite-x64.msi`](https://github.com/Sn0wo2/genshin-cleaner/releases/download/{{ .Tag }}/genshin-cleaner_lite-x64.msi) 使用 JIT 且不内置运行时, 需提前安装 [.NET Desktop Runtime 10.0](https://dotnet.microsoft.com/download/dotnet/10.0/runtime) 与 [Windows App SDK Runtime 2.7](https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads)
+    >
+    > 除 `lite` 版本外, 其余版本均无需额外安装运行时
     >
     > 你也可以让你的 AI Agent 仅下载后端, 通过 CLI 来 headless 使用: [`genshin-cleaner_{{ .Version }}_windows_amd64.zip`](https://github.com/Sn0wo2/genshin-cleaner/releases/download/{{ .Tag }}/genshin-cleaner_{{ .Version }}_windows_amd64.zip)
 
@@ -107,21 +136,25 @@ release:
 
     <!-- ### Other improvements -->
 
-    > [!CAUTION]
-    > **Think twice before removing "MusicGame audio" and "Audio packs (.pck)", as doing so will affect your gameplay experience!**
-    >
-    > Game updates or resource integrity checks may still cause removed resources to be downloaded again
+    ### System Requirements
+
+    - GUI: Windows 10 version 1809 (Build 17763) or later (x64)
+    - CLI: Windows 10 or later (x64)
 
     ### Recommended downloads
 
     > [!TIP]
-    > In most cases, you should download [`genshin-cleaner-{{ .Version }}-en-US-x64.msi`](https://github.com/Sn0wo2/genshin-cleaner/releases/download/{{ .Tag }}/genshin-cleaner-{{ .Version }}-en-US-x64.msi)
+    > In most cases, you should download [`genshin-cleaner_x64.msi`](https://github.com/Sn0wo2/genshin-cleaner/releases/download/{{ .Tag }}/genshin-cleaner_x64.msi)
     >
-    > If you're not a fan of installers, you can also download the portable version: [`genshin-cleaner-{{ .Version }}-portable-x64.zip`](https://github.com/Sn0wo2/genshin-cleaner/releases/download/{{ .Tag }}/genshin-cleaner-{{ .Version }}-portable-x64.zip)
+    > Portable NativeAOT build: [`genshin-cleaner_portable-x64.zip`](https://github.com/Sn0wo2/genshin-cleaner/releases/download/{{ .Tag }}/genshin-cleaner_portable-x64.zip)
     >
-    > `lite` builds do not bundle the required runtimes. Please install [.NET Desktop Runtime 10.0](https://dotnet.microsoft.com/download/dotnet/10.0/runtime) and [Windows App SDK Runtime](https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads) beforehand
+    > If you encounter NativeAOT compatibility issues, try the JIT build with bundled runtimes: [`genshin-cleaner_jit-x64.msi`](https://github.com/Sn0wo2/genshin-cleaner/releases/download/{{ .Tag }}/genshin-cleaner_jit-x64.msi)
     >
-    > You can also have your AI agent download just the backend and run it in headless mode via the CLI: [`genshin-cleaner_{{ .Version }}_windows_amd64.zip`](https://github.com/Sn0wo2/genshin-cleaner/releases/download/{{ .Tag }}/genshin-cleaner_{{ .Version }}_windows_amd64.zip)
+    > The lightweight [`genshin-cleaner_lite-x64.msi`](https://github.com/Sn0wo2/genshin-cleaner/releases/download/{{ .Tag }}/genshin-cleaner_lite-x64.msi) uses JIT without bundled runtimes and requires [.NET Desktop Runtime 10.0](https://dotnet.microsoft.com/download/dotnet/10.0/runtime) and [Windows App SDK Runtime 2.7](https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads)
+    >
+    > No additional runtime installation is required for non-lite builds
+    >
+    > You can also have your AI Agent download just the backend and run it in headless mode via the CLI: [`genshin-cleaner_{{ .Version }}_windows_amd64.zip`](https://github.com/Sn0wo2/genshin-cleaner/releases/download/{{ .Tag }}/genshin-cleaner_{{ .Version }}_windows_amd64.zip)
 
     ---
 
