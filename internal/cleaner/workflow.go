@@ -59,7 +59,7 @@ func (a Action) Mutates() bool {
 	switch a {
 	case Dedupe, Detach, Delete, Stub, Unstub, Link, LinkFolder, Compress, Decompress, Unlink:
 		return true
-	case Dry, Stubs, Linked:
+	case Dry, Stubs, Linked, Duplicates, Hardlinks, Folders, Compressible, Compressed:
 		return false
 	default:
 		return false
@@ -348,8 +348,8 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 
 		var backed, provider uint32
 
-		hr, _, _ := wof.Call(uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(&backed)), uintptr(unsafe.Pointer(&provider)), 0, 0)
-		if int32(hr) < 0 {
+		hr, _, _ := wof.Call(uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(&backed)), uintptr(unsafe.Pointer(&provider)), 0, 0) // #nosec G103 -- Win32 ABI requires native pointers.
+		if hr&0x80000000 != 0 {
 			return false, fmt.Errorf("WofIsExternalFile: 0x%x", hr)
 		}
 
@@ -1023,7 +1023,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 		case Linked, Unlink:
 			paths = slices.Sorted(maps.Values(linked))
 			recorded.ID = "linkedMissing"
-		case Dry, Delete, Stub, Link:
+		case Dry, Delete, Stub, Link, Duplicates, Dedupe, Hardlinks, Detach, Folders, LinkFolder, Compressible, Compressed, Compress, Decompress:
 		}
 
 		if len(paths) > 0 {
@@ -1272,7 +1272,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 		}
 
 		if _, err := os.Stat(path); err == nil {
-			f, err := os.Open(path)
+			f, err := os.Open(path) // #nosec G304 -- Inspect the selected file's link count by handle.
 			if err != nil {
 				return err
 			}
@@ -1356,7 +1356,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 		if err != nil {
 			return err
 		}
-		defer os.RemoveAll(stage)
+		defer func() { _ = os.RemoveAll(stage) }()
 
 		tmp := filepath.Join(stage, "copy")
 
@@ -1364,7 +1364,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 			from, _ := windows.UTF16PtrFromString(target)
 			to, _ := windows.UTF16PtrFromString(tmp)
 
-			ok, _, err := copyFile.Call(uintptr(unsafe.Pointer(from)), uintptr(unsafe.Pointer(to)), 1)
+			ok, _, err := copyFile.Call(uintptr(unsafe.Pointer(from)), uintptr(unsafe.Pointer(to)), 1) // #nosec G103 -- Win32 ABI requires native pointers.
 			if ok == 0 {
 				return err
 			}
@@ -1432,7 +1432,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 				handled = append(handled, t.Path)
 
 				continue
-			case Dry, Stubs, Linked:
+			case Dry, Stubs, Linked, Duplicates, Hardlinks, Folders, Compressible, Compressed:
 				continue
 			}
 
@@ -1573,7 +1573,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 			buf := make([]uint16, length)
 			buf[0], buf[1] = windows.IO_REPARSE_TAG_MOUNT_POINT&0xffff, windows.IO_REPARSE_TAG_MOUNT_POINT>>16
 			buf[2] = uint16(length*2 - 8)
-			buf[5], buf[6], buf[7] = uint16(len(substitute)*2-2), uint16(len(substitute)*2), uint16(len(name)*2-2)
+			buf[5], buf[6], buf[7] = uint16(len(substitute)*2-2), uint16(len(substitute)*2), uint16(len(name)*2-2) // #nosec G115 -- Both UTF-16 buffers fit the 16 KiB limit above.
 			copy(buf[8:], substitute)
 			copy(buf[8+len(substitute):], name)
 
@@ -1587,7 +1587,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 			if err == nil {
 				var returned uint32
 
-				err = windows.DeviceIoControl(h, windows.FSCTL_SET_REPARSE_POINT, (*byte)(unsafe.Pointer(&buf[0])), uint32(length*2), nil, 0, &returned, nil)
+				err = windows.DeviceIoControl(h, windows.FSCTL_SET_REPARSE_POINT, (*byte)(unsafe.Pointer(&buf[0])), uint32(length*2), nil, 0, &returned, nil) // #nosec G103 -- Win32 ABI requires native pointers.
 				_ = windows.CloseHandle(h)
 			}
 
@@ -1651,7 +1651,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 		if err != nil {
 			return err
 		}
-		defer os.RemoveAll(stage)
+		defer func() { _ = os.RemoveAll(stage) }()
 
 		var copied int64
 
@@ -1684,7 +1684,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 			from, _ := windows.UTF16PtrFromString(p)
 			to, _ := windows.UTF16PtrFromString(target)
 
-			ok, _, err := copyFile.Call(uintptr(unsafe.Pointer(from)), uintptr(unsafe.Pointer(to)), 1)
+			ok, _, err := copyFile.Call(uintptr(unsafe.Pointer(from)), uintptr(unsafe.Pointer(to)), 1) // #nosec G103 -- Win32 ABI requires native pointers.
 			if ok == 0 {
 				return &os.PathError{Op: "copy", Path: p, Err: err}
 			}
@@ -1757,7 +1757,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 		if err != nil {
 			return err
 		}
-		defer os.Remove(backup)
+		defer func() { _ = os.Remove(backup) }()
 
 		original := filepath.Join(backup, "original")
 
@@ -1846,12 +1846,12 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 
 			var high uint32
 
-			low, _, err := diskSize.Call(uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(&high)))
-			if uint32(low) == 0xffffffff && !errors.Is(err, syscall.Errno(0)) {
+			low, _, err := diskSize.Call(uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(&high))) // #nosec G103 -- Win32 ABI requires native pointers.
+			if low&0xffffffff == 0xffffffff && !errors.Is(err, syscall.Errno(0)) {
 				return -1
 			}
 
-			return int64(high)<<32 | int64(uint32(low))
+			return int64(high)<<32 | int64(low&0xffffffff)
 		}
 
 		var processed int64
@@ -1876,7 +1876,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 				end++
 			}
 
-			cmd := exec.Command(filepath.Join(system, "compact.exe"), append(args, handled[start:end]...)...)
+			cmd := exec.Command(filepath.Join(system, "compact.exe"), append(args, handled[start:end]...)...) // #nosec G204 -- Fixed system executable; file paths are separate arguments.
 			cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 			runErr := cmd.Run()
 
@@ -3001,7 +3001,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 			_ = caelum.Info(fmt.Sprintf("persist manifests synchronized: manifests=%d entries=%d removed=%d files/%d bytes kept=%d revision=%s(%s) (backup: %s)",
 				sync.Manifests, sync.Entries, sync.RemovedCount, sync.RemovedBytes, sync.KeptCount, sync.Revision, sync.RevisionSource, sync.Backup))
 		}
-	case Dry, Stubs, Linked:
+	case Dry, Stubs, Linked, Duplicates, Hardlinks, Folders, Compressible, Compressed, Dedupe, Detach:
 	}
 
 	if action == Compress || action == Decompress || action == Detach {
