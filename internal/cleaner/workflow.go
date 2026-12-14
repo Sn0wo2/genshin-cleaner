@@ -182,44 +182,60 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 
 	stubbedPaths := func(g game.Game) ([]string, error) {
 		backupRoot := filepath.Clean(storage.BackupRoot(g))
-		var out []string
-		var failed error
+
+		var (
+			out    []string
+			failed error
+		)
+
 		err := filepath.WalkDir(g.Root, func(p string, d fs.DirEntry, err error) error {
 			if errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
+
 			if err != nil {
 				return err
 			}
+
 			if d.IsDir() {
 				if strings.EqualFold(p, backupRoot) {
 					return filepath.SkipDir
 				}
+
 				return nil
 			}
+
 			if !d.Type().IsRegular() {
 				return nil
 			}
+
 			info, err := d.Info()
 			if err != nil {
 				return err
 			}
+
 			if info.Size() != 0 {
 				return nil
 			}
+
 			if info.Mode().Perm()&0o200 != 0 {
 				locked, err := (utils.ACL{}).LegacyLock(p, false)
 				if err != nil {
 					failed = errors.Join(failed, &os.PathError{Op: "inspect lock", Path: p, Err: err})
+
 					return nil
 				}
+
 				if !locked {
 					return nil
 				}
 			}
+
 			out = append(out, p)
+
 			return nil
 		})
+
 		return out, errors.Join(failed, err)
 	}
 
@@ -778,9 +794,12 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 		collected, failed := collectRules(g)
 
 		stubScan := action == Stubs || action == Unstub
+
 		var index map[string]linkEntry
+
 		if !stubScan {
 			var linkedErr error
+
 			_, index, linkedErr = linkIndex(g)
 			if linkedErr != nil {
 				return nil, 0, 0, linkedErr
@@ -816,12 +835,17 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 			stat = os.Stat
 		}
 
-		var paths []string
-		var locked map[string]bool
+		var (
+			paths  []string
+			locked map[string]bool
+		)
+
 		if stubScan {
 			var err error
+
 			paths, err = stubbedPaths(g)
 			failed = errors.Join(failed, err)
+
 			locked = make(map[string]bool, len(paths))
 			for _, p := range paths {
 				locked[strings.ToLower(filepath.Clean(p))] = true
@@ -903,6 +927,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 		}
 
 		var recorded Rule
+
 		switch action {
 		case Stubs, Unstub:
 			recorded.ID = "stubbedIndex"
@@ -942,6 +967,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 				if stubScan {
 					t.SizeBytes = new(int64)
 				}
+
 				if action == Linked {
 					entry := index[strings.ToLower(storage.GameRelative(g, p))]
 
@@ -1326,6 +1352,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 					err = unstubFile(t.Path)
 					if err == nil {
 						var f *os.File
+
 						f, err = os.OpenFile(t.Path, os.O_WRONLY, 0)
 						if err == nil {
 							err = f.Close()

@@ -49,30 +49,41 @@ func (ACL) LegacyLock(path string, remove bool) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+
 	dacl, _, err := sd.DACL()
 	if err != nil || dacl == nil {
 		return false, err
 	}
+
 	found := false
-	for i := int(dacl.AceCount) - 1; i >= 0; i-- {
+
+	for i := uint32(dacl.AceCount); i > 0; i-- {
+		index := i - 1
+
 		var ace *windows.ACCESS_ALLOWED_ACE
-		if err := windows.GetAce(dacl, uint32(i), &ace); err != nil {
+		if err := windows.GetAce(dacl, index, &ace); err != nil {
 			return false, err
 		}
+
 		if ace.Header.AceType != windows.ACCESS_DENIED_ACE_TYPE || ace.Header.AceFlags != 0 || ace.Mask != 0x10116 ||
-			!(*windows.SID)(unsafe.Pointer(&ace.SidStart)).IsWellKnown(windows.WinWorldSid) {
+			!(*windows.SID)(unsafe.Pointer(&ace.SidStart)).IsWellKnown(windows.WinWorldSid) { //nolint:gosec // G103: SID is stored inline in the ACE.
 			continue
 		}
+
 		if !remove {
 			return true, nil
 		}
+
 		found = true
-		if ok, _, err := deleteAce.Call(uintptr(unsafe.Pointer(dacl)), uintptr(i)); ok == 0 {
+
+		if ok, _, err := deleteAce.Call(uintptr(unsafe.Pointer(dacl)), uintptr(index)); ok == 0 { //nolint:gosec // G103: DeleteAce requires the raw DACL pointer.
 			return true, err
 		}
 	}
+
 	if !found {
 		return false, nil
 	}
+
 	return true, windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.UNPROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
 }
