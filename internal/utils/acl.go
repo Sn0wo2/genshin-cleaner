@@ -1,7 +1,7 @@
 package utils
 
 import (
-	"path/filepath"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -42,22 +42,37 @@ func (ACL) SetReadOnly(path string) error {
 	return windows.SetFileAttributes(ptr, attrs|windows.FILE_ATTRIBUTE_READONLY)
 }
 
-func (ACL) NormalizeDACL(path string) error {
-	parent, err := windows.GetNamedSecurityInfo(filepath.Dir(path), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+var deleteAce = windows.NewLazySystemDLL("advapi32.dll").NewProc("DeleteAce")
+
+func (ACL) LegacyLock(path string, remove bool) (bool, error) {
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
-		return err
+		return false, err
 	}
-
-	dacl, _, err := parent.DACL()
-	if err != nil {
-		return err
+	dacl, _, err := sd.DACL()
+	if err != nil || dacl == nil {
+		return false, err
 	}
-
-	if dacl == nil {
-		return nil
+	found := false
+	for i := int(dacl.AceCount) - 1; i >= 0; i-- {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, uint32(i), &ace); err != nil {
+			return false, err
+		}
+		if ace.Header.AceType != windows.ACCESS_DENIED_ACE_TYPE || ace.Header.AceFlags != 0 || ace.Mask != 0x10116 ||
+			!(*windows.SID)(unsafe.Pointer(&ace.SidStart)).IsWellKnown(windows.WinWorldSid) {
+			continue
+		}
+		if !remove {
+			return true, nil
+		}
+		found = true
+		if ok, _, err := deleteAce.Call(uintptr(unsafe.Pointer(dacl)), uintptr(i)); ok == 0 {
+			return true, err
+		}
 	}
-
-	return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|windows.UNPROTECTED_DACL_SECURITY_INFORMATION,
-		nil, nil, dacl, nil)
+	if !found {
+		return false, nil
+	}
+	return true, windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.UNPROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
 }

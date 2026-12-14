@@ -181,162 +181,46 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 	}
 
 	stubbedPaths := func(g game.Game) ([]string, error) {
-		backupStubCandidates := func(g game.Game) ([]string, error) {
-			root := storage.BackupRoot(g)
-
-			entries, err := os.ReadDir(root)
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil, nil
-			}
-
-			if err != nil {
-				return nil, err
-			}
-
-			bases := manifestBases(g)
-			seen := make(map[string]struct{})
-
-			var out []string
-
-			add := func(name string) {
-				if name == "" {
-					return
-				}
-
-				for _, base := range bases {
-					p := filepath.Join(base, filepath.FromSlash(name))
-
-					key := strings.ToLower(filepath.ToSlash(p))
-					if _, ok := seen[key]; ok {
-						continue
-					}
-
-					seen[key] = struct{}{}
-
-					out = append(out, p)
-				}
-			}
-
-			for _, ver := range entries {
-				if !ver.IsDir() {
-					continue
-				}
-
-				err := filepath.WalkDir(filepath.Join(root, ver.Name()), func(p string, d fs.DirEntry, err error) error {
-					if err != nil {
-						if errors.Is(err, fs.ErrNotExist) {
-							return nil
-						}
-
-						return err
-					}
-
-					if d.IsDir() {
-						return nil
-					}
-
-					if name := strings.ToLower(d.Name()); name == storage.LockFileName ||
-						name == storage.LegacyLinkFile || name == "stubs.json" ||
-						strings.HasPrefix(name, ".lock-") || strings.HasPrefix(name, ".manifest-") {
-						return nil
-					}
-
-					backup, rerr := manifestBackupEntries(p)
-					if rerr != nil {
-						return rerr
-					}
-
-					for name := range backup {
-						add(name)
-					}
-
-					return nil
-				})
-				if err != nil {
-					return nil, err
-				}
-			}
-
-			return out, nil
-		}
-
-		candidates, err := backupStubCandidates(g)
-		if err != nil {
-			return nil, err
-		}
-
-		found := make(map[string]string, len(candidates))
-
-		add := func(p string, info fs.FileInfo) {
-			if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() != 0 {
-				return
-			}
-
-			found[strings.ToLower(filepath.Clean(p))] = filepath.Clean(p)
-		}
-
-		for _, p := range candidates {
-			info, err := os.Lstat(p)
-			if err != nil {
-				continue
-			}
-
-			add(p, info)
-		}
-
 		backupRoot := filepath.Clean(storage.BackupRoot(g))
-
-		err = filepath.WalkDir(g.Root, func(p string, d fs.DirEntry, err error) error {
+		var out []string
+		var failed error
+		err := filepath.WalkDir(g.Root, func(p string, d fs.DirEntry, err error) error {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
 			if err != nil {
-				if errors.Is(err, fs.ErrNotExist) {
-					return nil
-				}
-
 				return err
 			}
-
-			p = filepath.Clean(p)
-
 			if d.IsDir() {
 				if strings.EqualFold(p, backupRoot) {
 					return filepath.SkipDir
 				}
-
 				return nil
 			}
-
-			if d.Type()&os.ModeSymlink != 0 {
+			if !d.Type().IsRegular() {
 				return nil
 			}
-
-			info, ierr := d.Info()
-			if ierr != nil {
-				return ierr
+			info, err := d.Info()
+			if err != nil {
+				return err
 			}
-
-			key := strings.ToLower(p)
-			if _, ok := found[key]; ok {
-				found[key] = p
+			if info.Size() != 0 {
+				return nil
 			}
-
-			if info.Mode().Perm()&0o200 == 0 {
-				add(p, info)
+			if info.Mode().Perm()&0o200 != 0 {
+				locked, err := (utils.ACL{}).LegacyLock(p, false)
+				if err != nil {
+					failed = errors.Join(failed, &os.PathError{Op: "inspect lock", Path: p, Err: err})
+					return nil
+				}
+				if !locked {
+					return nil
+				}
 			}
-
+			out = append(out, p)
 			return nil
 		})
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return nil, err
-		}
-
-		out := make([]string, 0, len(found))
-		for _, p := range found {
-			out = append(out, p)
-		}
-
-		slices.Sort(out)
-
-		return out, nil
+		return out, errors.Join(failed, err)
 	}
 
 	wof := windows.NewLazySystemDLL("wofutil.dll").NewProc("WofIsExternalFile")
@@ -893,9 +777,14 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 
 		collected, failed := collectRules(g)
 
-		_, index, linkedErr := linkIndex(g)
-		if linkedErr != nil {
-			return nil, 0, 0, linkedErr
+		stubScan := action == Stubs || action == Unstub
+		var index map[string]linkEntry
+		if !stubScan {
+			var linkedErr error
+			_, index, linkedErr = linkIndex(g)
+			if linkedErr != nil {
+				return nil, 0, 0, linkedErr
+			}
 		}
 
 		linked := make(map[string]string, len(index))
@@ -927,7 +816,17 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 			stat = os.Stat
 		}
 
-		stubScan := action == Stubs || action == Unstub
+		var paths []string
+		var locked map[string]bool
+		if stubScan {
+			var err error
+			paths, err = stubbedPaths(g)
+			failed = errors.Join(failed, err)
+			locked = make(map[string]bool, len(paths))
+			for _, p := range paths {
+				locked[strings.ToLower(filepath.Clean(p))] = true
+			}
+		}
 
 		for _, r := range collected {
 			if len(r.Targets) == 0 || drop[r.ID] {
@@ -967,7 +866,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 				}
 
 				size := info.Size()
-				if stubScan != (size == 0) {
+				if stubScan != (size == 0) || stubScan && !locked[strings.ToLower(filepath.Clean(p))] {
 					continue
 				}
 
@@ -979,7 +878,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 				targets = append(targets, Target{Path: p, SizeBytes: &size})
 			}
 
-			if !selected {
+			if !selected || stubScan && len(targets) == 0 {
 				continue
 			}
 
@@ -1003,22 +902,9 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 			out = append(out, Rule{ID: r.ID, Params: r.Params, Targets: targets})
 		}
 
-		var (
-			recorded Rule
-			paths    []string
-		)
-
+		var recorded Rule
 		switch action {
 		case Stubs, Unstub:
-			var err error
-
-			paths, err = stubbedPaths(g)
-
-			failed = errors.Join(failed, err)
-			if err != nil {
-				paths = nil
-			}
-
 			recorded.ID = "stubbedIndex"
 		case Linked, Unlink:
 			paths = slices.Sorted(maps.Values(linked))
@@ -1053,6 +939,9 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 				}
 
 				t := Target{Path: p}
+				if stubScan {
+					t.SizeBytes = new(int64)
+				}
 				if action == Linked {
 					entry := index[strings.ToLower(storage.GameRelative(g, p))]
 
@@ -1246,7 +1135,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 	reportChunk := func(done, files int, freed, bytes int64) { notify(false, done, files, freed, bytes) }
 
 	unstubFile := func(path string) error {
-		if err := (utils.ACL{}).NormalizeDACL(path); err != nil {
+		if _, err := (utils.ACL{}).LegacyLock(path, true); err != nil {
 			return err
 		}
 
@@ -1427,7 +1316,22 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 					err = os.RemoveAll(t.Path)
 				}
 			case Unstub:
-				err = unstubFile(t.Path)
+				info, statErr := os.Lstat(t.Path)
+				switch {
+				case statErr != nil:
+					err = statErr
+				case !info.Mode().IsRegular() || info.Size() != 0:
+					err = errors.New("not an empty regular file")
+				default:
+					err = unstubFile(t.Path)
+					if err == nil {
+						var f *os.File
+						f, err = os.OpenFile(t.Path, os.O_WRONLY, 0)
+						if err == nil {
+							err = f.Close()
+						}
+					}
+				}
 			case Link, LinkFolder, Unlink, Compress, Decompress:
 				handled = append(handled, t.Path)
 
