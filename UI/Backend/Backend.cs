@@ -186,7 +186,10 @@ public static class ProtocolData
 
     public static List<RuleGroup> RuleGroups(JsonElement data)
     {
-        return From(data, "rules", ProtocolJson.Default.ListRuleDto)?
+        var rules = From(data, "rules", ProtocolJson.Default.ListRuleDto);
+        if (rules is not null && data.TryGetProperty("stage", out var stage) && stage.GetString() == "link-scan")
+            rules = [new RuleDto("linkedMissing", null, rules.SelectMany(rule => rule.Targets ?? []).ToList())];
+        return rules?
             .Select(r => new RuleGroup
             {
                 Id = r.Id ?? "",

@@ -16,7 +16,9 @@ public sealed partial class MainPage : Page
         Folders,
         Unlink,
         Compress,
-        Decompress
+        Decompress,
+        Dedupe,
+        Detach
     }
 
     private static readonly string BackendPath = Path.Combine(AppContext.BaseDirectory, "genshin-cleaner-backend.exe");
@@ -30,8 +32,9 @@ public sealed partial class MainPage : Page
     {
         InitializeComponent();
         DataContext = Loc.Instance;
-        foreach (var item in ((MenuFlyout)PreviewModeButton.Flyout).Items)
-            item.DataContext = Loc.Instance;
+        foreach (var menu in new[] { MoveMenu, RestoreMenu })
+            foreach (var item in ((MenuFlyout)menu.Flyout).Items)
+                item.DataContext = Loc.Instance;
 
         LanguageSelect.ItemsSource = L.Languages;
         LanguageSelect.SelectedValue = L.CurrentLocale;
@@ -70,7 +73,8 @@ public sealed partial class MainPage : Page
     private void OnSelectAllClick(object sender, RoutedEventArgs e)
     {
         var selected = SelectAll.IsChecked == true;
-        foreach (var g in _state.Rules) g.Selected = selected;
+        foreach (var g in _state.Rules)
+            if (g.Id != "updateDuplicate") g.Selected = selected;
         UpdateSummary();
     }
 
@@ -92,7 +96,7 @@ public sealed partial class MainPage : Page
     private void OnPreviewModeClick(object sender, RoutedEventArgs e)
     {
         if (_state.Busy || _state.Selected is null) return;
-        _mode = Enum.Parse<PreviewMode>((string)((MenuFlyoutItem)sender).Tag);
+        _mode = Enum.Parse<PreviewMode>((string)((FrameworkElement)sender).Tag);
         _ = RefreshPreview();
     }
 
@@ -113,6 +117,8 @@ public sealed partial class MainPage : Page
                 "link" => _mode is PreviewMode.Clean or PreviewMode.Link,
                 "link-folder" => _mode == PreviewMode.Folders,
                 "compress" => _mode == PreviewMode.Compress,
+                "dedupe" => _mode == PreviewMode.Dedupe,
+                "detach" => _mode == PreviewMode.Detach,
                 "decompress" => _mode == PreviewMode.Decompress,
                 "unlink" => _mode == PreviewMode.Unlink,
                 _ => false
@@ -299,6 +305,8 @@ public sealed partial class MainPage : Page
             {
                 PreviewMode.Folders => "folders",
                 PreviewMode.Compress => "compressible",
+                PreviewMode.Dedupe => "duplicates",
+                PreviewMode.Detach => "hardlinks",
                 PreviewMode.Decompress => "compressed",
                 PreviewMode.Unlink => "linked",
                 PreviewMode.Unlock => "stubs",
@@ -370,13 +378,16 @@ public sealed partial class MainPage : Page
             PreviewMode.Folders => "link-folder",
             PreviewMode.Unlink => "unlink",
             PreviewMode.Compress => "compress",
+            PreviewMode.Dedupe => "dedupe",
+            PreviewMode.Detach => "detach",
             PreviewMode.Decompress => "decompress",
             _ => "review"
         };
         ReviewTitle.Text = L.Text(_mode == PreviewMode.Clean ? "review.title" : action + ".previewTitle");
         ReviewSubtitle.Text = L.Text(_mode == PreviewMode.Clean ? "review.subtitle" : action + ".previewSubtitle");
         var empty = action + ".empty";
-        PreviewModeButton.Visibility = !_state.Busy && _state.Selected is not null ? Visibility.Visible : Visibility.Collapsed;
+        foreach (Control button in Operations.Children) button.IsEnabled = !_state.Busy;
+        Operations.Visibility = _state.Selected is not null ? Visibility.Visible : Visibility.Collapsed;
 
         var unlock = _mode == PreviewMode.Unlock;
         LockButtonText.Text = L.Text(unlock ? "review.unstub" : "review.stub");
@@ -387,6 +398,13 @@ public sealed partial class MainPage : Page
         DeleteButton.Visibility = _mode == PreviewMode.Clean ? ReviewPanel.Visibility : Visibility.Collapsed;
 
         var operation = _mode is PreviewMode.Clean or PreviewMode.Unlock ? "link" : action;
+        OperationIcon.Glyph = _mode switch
+        {
+            PreviewMode.Detach or PreviewMode.Unlink or PreviewMode.Decompress => "\uE7A7",
+            PreviewMode.Compress => "\uE8B7",
+            PreviewMode.Dedupe => "\uE8C8",
+            _ => "\uE71B"
+        };
         LinkButtonText.Text = L.Text(operation + ".primary");
         LinkButton.Tag = operation;
         LinkButton.Visibility = _mode != PreviewMode.Unlock
@@ -399,6 +417,7 @@ public sealed partial class MainPage : Page
         if (EmptyPanel.Visibility == Visibility.Visible)
         {
             var picked = _state.Selected is not null;
+            EmptyTitle.Text = picked ? ReviewTitle.Text : "";
             EmptyMsg.Text = L.Text(picked ? _previewError ?? empty : "install.pick");
             EmptyButton.Content = L.Text("review.refresh");
             EmptyButton.Visibility = picked ? Visibility.Visible : Visibility.Collapsed;
@@ -414,6 +433,8 @@ public sealed partial class MainPage : Page
 
     private void UpdateSummary()
     {
+        var standard = 0;
+        var selectedStandard = 0;
         var total = 0;
         var selected = 0;
         long totalBytes = 0;
@@ -423,20 +444,29 @@ public sealed partial class MainPage : Page
             foreach (var group in _state.Rules)
             {
                 total += group.Files.Count;
+                if (group.Id != "updateDuplicate") standard += group.Files.Count;
                 foreach (var file in group.Files)
                 {
                     totalBytes += file.Size;
                     if (!file.Selected) continue;
                     selected++;
+                    if (group.Id != "updateDuplicate") selectedStandard++;
                     selectedBytes += file.Size;
                 }
             }
         }
 
-        SelectAll.IsChecked = selected == 0 ? false : selected == total ? true : null;
+        SelectAll.Content = L.Text(standard != total ? "review.selectSafe" : "review.selectAll");
+        SelectAll.Visibility = standard == 0 ? Visibility.Collapsed : Visibility.Visible;
+        SelectAll.IsChecked = selectedStandard == 0 ? false : selectedStandard == standard ? true : null;
         SummaryText.Text = total == 0
             ? ""
-            : L.Format("rules.selectionSummary",
+            : L.Format(_mode switch
+                {
+                    PreviewMode.Dedupe => "rules.dedupeSummary",
+                    PreviewMode.Detach => "rules.detachSummary",
+                    _ => "rules.selectionSummary"
+                },
                 selected, total,
                 FileItem.FormatBytes(selectedBytes), FileItem.FormatBytes(totalBytes));
         LockButton.IsEnabled = DeleteButton.IsEnabled = LinkButton.IsEnabled =

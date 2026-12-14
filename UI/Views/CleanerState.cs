@@ -62,7 +62,9 @@ public sealed partial class RuleGroup : INotifyPropertyChanged
         }
     }
 
-    public string Title => L.Rule(Id, "title");
+    public string Title => Params.Length > 0 && Id is "duplicates" or "updateDuplicate" or "hardlinks"
+        ? $"{Path.GetFileName(Params[0])} · {L.Rule(Id, "title")}"
+        : L.Rule(Id, "title");
     public string Note => L.Rule(Id, "note", Params);
     public Visibility NoteVisibility => Note.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 

@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"golang.org/x/sys/windows"
 	"io"
 	"io/fs"
 	"maps"
@@ -30,11 +29,16 @@ import (
 	"github.com/Sn0wo2/genshin-cleaner/internal/storage"
 	"github.com/Sn0wo2/genshin-cleaner/internal/utils"
 	"github.com/hashicorp/go-version"
+	"golang.org/x/sys/windows"
 )
 
 type Action string
 
 const (
+	Duplicates   Action = "duplicates"
+	Dedupe       Action = "dedupe"
+	Hardlinks    Action = "hardlinks"
+	Detach       Action = "detach"
 	Folders      Action = "folders"
 	LinkFolder   Action = "link-folder"
 	Compressible Action = "compressible"
@@ -53,7 +57,7 @@ const (
 
 func (a Action) Mutates() bool {
 	switch a {
-	case Delete, Stub, Unstub, Link, LinkFolder, Compress, Decompress, Unlink:
+	case Dedupe, Detach, Delete, Stub, Unstub, Link, LinkFolder, Compress, Decompress, Unlink:
 		return true
 	case Dry, Stubs, Linked:
 		return false
@@ -593,6 +597,136 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 			keep, drop = selectionSet(sel.Keep), selectionSet(sel.Drop)
 		}
 
+		if action == Duplicates || action == Dedupe || action == Hardlinks || action == Detach {
+			split := action == Hardlinks || action == Detach
+			bySize := make(map[int64][]string)
+			persistent := filepath.Join(g.Data, "Persistent") + string(filepath.Separator)
+			err := filepath.WalkDir(g.Root, func(p string, d fs.DirEntry, err error) error {
+				if err != nil {
+					failed = errors.Join(failed, err)
+					return nil
+				}
+				name := strings.ToLower(d.Name())
+				if d.IsDir() {
+					if p == g.Root {
+						return nil
+					}
+					if strings.HasPrefix(name, ".genshin-") || name == storage.BackupDir {
+						return filepath.SkipDir
+					}
+					if !split && (strings.Contains(name, "cache") || name == "backup" || name == "temp" || name == "logs" || name == "screenshots") {
+						return filepath.SkipDir
+					}
+					return nil
+				}
+				if !d.Type().IsRegular() {
+					return nil
+				}
+				if !split {
+					if strings.Contains(name, "version") || strings.Contains(name, "revision") || strings.HasSuffix(name, "_orig") {
+						return nil
+					}
+					switch filepath.Ext(name) {
+					case ".bak", ".backup", ".tmp", ".log", ".ini", ".lock", ".db", ".sqlite", ".json", ".xml", ".cfg", ".sav", ".old", ".orig", ".i64", ".sys":
+						return nil
+					}
+				}
+				info, err := d.Info()
+				if err != nil {
+					failed = errors.Join(failed, err)
+					return nil
+				}
+				if split || info.Size() > 0 {
+					bySize[info.Size()] = append(bySize[info.Size()], p)
+				}
+				return nil
+			})
+			if err != nil {
+				return nil, 0, 0, err
+			}
+			var out []Rule
+			var count int
+			var total int64
+			for size, paths := range bySize {
+				if len(paths) < 2 {
+					continue
+				}
+				type key struct {
+					volume uint32
+					hash   [sha256.Size]byte
+					index  uint64
+				}
+				groups := make(map[key]*Rule)
+				slices.SortStableFunc(paths, func(a, b string) int {
+					pa, pb := strings.HasPrefix(a, persistent), strings.HasPrefix(b, persistent)
+					if pa == pb {
+						return 0
+					}
+					if pa {
+						return 1
+					}
+					return -1
+				})
+				for _, p := range paths {
+					f, err := os.Open(p)
+					if err != nil {
+						failed = errors.Join(failed, err)
+						continue
+					}
+					var info windows.ByHandleFileInformation
+					err = windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info)
+					k := key{volume: info.VolumeSerialNumber}
+					if split {
+						k.index = uint64(info.FileIndexHigh)<<32 | uint64(info.FileIndexLow)
+					} else if err == nil && info.NumberOfLinks == 1 {
+						h := sha256.New()
+						_, err = io.Copy(h, f)
+						h.Sum(k.hash[:0])
+					}
+					_ = f.Close()
+					if err != nil {
+						failed = errors.Join(failed, &PathError{Path: p, Reason: err.Error()})
+						continue
+					}
+					if split != (info.NumberOfLinks > 1) {
+						continue
+					}
+					group := groups[k]
+					if group == nil {
+						id := "duplicates"
+						if split {
+							id = "hardlinks"
+						}
+						groups[k] = &Rule{ID: id, Params: []string{p}}
+						continue
+					}
+					if !split && (strings.HasPrefix(p, persistent) || filepath.Ext(p) == "") {
+						group.ID = "updateDuplicate"
+					}
+					if group.ID == "updateDuplicate" && action == Dedupe && !keep[p] && !keep[group.ID] {
+						continue
+					}
+					if drop[group.ID] || drop[p] || keep != nil && !keep[p] && !keep[group.ID] {
+						continue
+					}
+					group.Targets = append(group.Targets, Target{Path: p, SizeBytes: &size})
+					count++
+					total += size
+				}
+				for _, group := range groups {
+					if len(group.Targets) > 0 {
+						out = append(out, *group)
+					}
+				}
+			}
+			slices.SortStableFunc(out, func(a, b Rule) int {
+				if *a.Targets[0].SizeBytes != *b.Targets[0].SizeBytes {
+					return cmp.Compare(*b.Targets[0].SizeBytes, *a.Targets[0].SizeBytes)
+				}
+				return strings.Compare(a.Params[0], b.Params[0])
+			})
+			return out, count, total, failed
+		}
 		if action == Folders || action == LinkFolder || action == Compressible || action == Compressed || action == Compress || action == Decompress {
 			r := Rule{ID: "resources"}
 			var total int64
@@ -1055,6 +1189,19 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 		}
 
 		if _, err := os.Stat(path); err == nil {
+			f, err := os.Open(path)
+			if err != nil {
+				return err
+			}
+			var info windows.ByHandleFileInformation
+			err = windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info)
+			_ = f.Close()
+			if err != nil {
+				return err
+			}
+			if info.NumberOfLinks > 1 {
+				return errors.New("detach hard links before stubbing")
+			}
 			if err := prepareWrite(path); err != nil {
 				return err
 			}
@@ -1076,6 +1223,79 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 		return (utils.ACL{}).SetReadOnly(path)
 	}
 
+	copyFile := windows.NewLazySystemDLL("kernel32.dll").NewProc("CopyFileW")
+	replaceDuplicate := func(source, target string) error {
+		var handles [2]windows.Handle
+		defer func() {
+			for _, h := range handles {
+				if h != 0 {
+					_ = windows.CloseHandle(h)
+				}
+			}
+		}()
+		var info [2]windows.ByHandleFileInformation
+		for i, p := range []string{source, target} {
+			name, err := windows.UTF16PtrFromString(p)
+			if err != nil {
+				return err
+			}
+			h, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+			if err != nil {
+				return err
+			}
+			handles[i] = h
+			if err = windows.GetFileInformationByHandle(h, &info[i]); err != nil {
+				return err
+			}
+			if info[i].FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+				return errors.New("expected a regular file")
+			}
+		}
+		a, b := info[0], info[1]
+		same := a.FileIndexHigh == b.FileIndexHigh && a.FileIndexLow == b.FileIndexLow
+		if a.VolumeSerialNumber != b.VolumeSerialNumber || same != (action == Detach) || !same && b.NumberOfLinks != 1 {
+			return errors.New("file identity changed; scan again")
+		}
+		stage, err := os.MkdirTemp(filepath.Dir(target), ".genshin-link-*")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(stage)
+		tmp := filepath.Join(stage, "copy")
+		if action == Detach {
+			from, _ := windows.UTF16PtrFromString(target)
+			to, _ := windows.UTF16PtrFromString(tmp)
+			ok, _, err := copyFile.Call(uintptr(unsafe.Pointer(from)), uintptr(unsafe.Pointer(to)), 1)
+			if ok == 0 {
+				return err
+			}
+		} else {
+			left, right := make([]byte, 128<<10), make([]byte, 128<<10)
+			for {
+				var n, m uint32
+				if err := windows.ReadFile(handles[0], left, &n, nil); err != nil {
+					return err
+				}
+				if err := windows.ReadFile(handles[1], right, &m, nil); err != nil {
+					return err
+				}
+				if n != m || !bytes.Equal(left[:n], right[:m]) {
+					return errors.New("files no longer match")
+				}
+				if n == 0 {
+					break
+				}
+			}
+			if err := os.Link(source, tmp); err != nil {
+				return err
+			}
+		}
+		for i, h := range handles {
+			_ = windows.CloseHandle(h)
+			handles[i] = 0
+		}
+		return os.Rename(tmp, target)
+	}
 	for _, r := range report.Rules {
 		for _, t := range r.Targets {
 			if t.SizeBytes == nil && action != Unlink && action != Unstub {
@@ -1087,6 +1307,8 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 			isTracked := false
 
 			switch action {
+			case Dedupe, Detach:
+				err = replaceDuplicate(r.Params[0], t.Path)
 			case Delete, Stub:
 				if action == Delete && len(tracked) != 0 {
 					_, isTracked = tracked[strings.ToLower(filepath.Clean(t.Path))]
@@ -1114,7 +1336,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 
 			done++
 
-			if action == Delete || action == Stub {
+			if action == Delete || action == Stub || action == Dedupe {
 				freed += *t.SizeBytes
 			}
 
@@ -1305,7 +1527,6 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 		defer os.RemoveAll(stage)
 		var copied int64
 		files := make(map[string]fs.FileInfo)
-		copyFile := windows.NewLazySystemDLL("kernel32.dll").NewProc("CopyFileW")
 		err = filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
 			if err != nil || p == src {
 				return err
@@ -2597,7 +2818,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 	case Dry, Stubs, Linked:
 	}
 
-	if action == Compress || action == Decompress {
+	if action == Compress || action == Decompress || action == Detach {
 		notify(true, filesTotal, filesTotal, bytesTotal, bytesTotal)
 	} else {
 		notify(true, done, filesTotal, freed, bytesTotal)
