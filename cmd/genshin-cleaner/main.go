@@ -7,9 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-
 	"io/fs"
-
 	"os"
 	"runtime/debug"
 	"strings"
@@ -37,8 +35,10 @@ func main() {
 	cmd.PersistentFlags().Bool("json", false, "write the result as JSON")
 	cmd.PersistentFlags().String("output", "", "write the JSON result to a file instead of stdout")
 
-	const actionUpdate cleaner.Action = "check-update"
-	const actionList cleaner.Action = "list"
+	const (
+		actionUpdate cleaner.Action = "check-update"
+		actionList   cleaner.Action = "list"
+	)
 
 	var emittedExitCode int
 
@@ -371,6 +371,7 @@ func main() {
 				}
 
 				data.Stage = stage
+
 				data.LatestVersion = release.GetTagName()
 				if latest.GreaterThan(current) {
 					data.Update = &update{Notes: release.GetBody(), URL: release.GetHTMLURL()}
