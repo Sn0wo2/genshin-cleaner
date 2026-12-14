@@ -226,9 +226,19 @@
                         Visibility="Collapsed"
                         Content="{Binding [review.back]}"
                         Click="OnBackClick" />
-                <Button x:Name="PreviewModeButton"
-                        Visibility="Collapsed"
-                        Click="OnPreviewModeClick" />
+                <DropDownButton x:Name="PreviewModeButton" Content="{Binding [review.mode]}" Visibility="Collapsed">
+                    <DropDownButton.Flyout>
+                        <MenuFlyout>
+                            <MenuFlyoutItem Text="{Binding [review.previewAction]}" Tag="Clean" Click="OnPreviewModeClick" />
+                            <MenuFlyoutItem Text="{Binding [unstub.previewTitle]}" Tag="Unlock" Click="OnPreviewModeClick" />
+                            <MenuFlyoutItem Text="{Binding [link.previewTitle]}" Tag="Link" Click="OnPreviewModeClick" />
+                            <MenuFlyoutItem Text="{Binding [link-folder.previewTitle]}" Tag="Folders" Click="OnPreviewModeClick" />
+                            <MenuFlyoutItem Text="{Binding [unlink.previewTitle]}" Tag="Unlink" Click="OnPreviewModeClick" />
+                            <MenuFlyoutItem Text="{Binding [compress.previewTitle]}" Tag="Compress" Click="OnPreviewModeClick" />
+                            <MenuFlyoutItem Text="{Binding [decompress.previewTitle]}" Tag="Decompress" Click="OnPreviewModeClick" />
+                        </MenuFlyout>
+                    </DropDownButton.Flyout>
+                </DropDownButton>
                 <Button x:Name="LockButton"
                         IsEnabled="False"
                         Click="OnActClick"

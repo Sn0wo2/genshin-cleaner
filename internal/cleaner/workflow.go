@@ -9,10 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"golang.org/x/sys/windows"
 	"io"
 	"io/fs"
 	"maps"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"reflect"
@@ -21,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"unsafe"
 
 	"github.com/Sn0wo2/caelum"
 	"github.com/Sn0wo2/genshin-cleaner/internal/game"
@@ -32,19 +35,25 @@ import (
 type Action string
 
 const (
-	Dry    Action = "dry"
-	Stubs  Action = "stubs"
-	Linked Action = "linked"
-	Delete Action = "delete"
-	Stub   Action = "stub"
-	Unstub Action = "unstub"
-	Link   Action = "link"
-	Unlink Action = "unlink"
+	Folders      Action = "folders"
+	LinkFolder   Action = "link-folder"
+	Compressible Action = "compressible"
+	Compressed   Action = "compressed"
+	Compress     Action = "compress"
+	Decompress   Action = "decompress"
+	Dry          Action = "dry"
+	Stubs        Action = "stubs"
+	Linked       Action = "linked"
+	Delete       Action = "delete"
+	Stub         Action = "stub"
+	Unstub       Action = "unstub"
+	Link         Action = "link"
+	Unlink       Action = "unlink"
 )
 
 func (a Action) Mutates() bool {
 	switch a {
-	case Delete, Stub, Unstub, Link, Unlink:
+	case Delete, Stub, Unstub, Link, LinkFolder, Compress, Decompress, Unlink:
 		return true
 	case Dry, Stubs, Linked:
 		return false
@@ -73,7 +82,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 		return Report{}, errors.New("no selection given for mutating action")
 	}
 
-	if action == Link && linkDir == "" {
+	if (action == Link || action == LinkFolder) && linkDir == "" {
 		return Report{}, errors.New("no link library given")
 	}
 
@@ -105,7 +114,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 
 	linkedTo := func(p, libPath string) bool {
 		fi, err := os.Lstat(p)
-		if err != nil || fi.Mode()&fs.ModeSymlink == 0 {
+		if err != nil || fi.Mode()&(fs.ModeSymlink|fs.ModeIrregular) == 0 {
 			return false
 		}
 
@@ -326,6 +335,39 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 		return out, nil
 	}
 
+	wof := windows.NewLazySystemDLL("wofutil.dll").NewProc("WofIsExternalFile")
+	external := func(p string) (bool, error) {
+		name, err := windows.UTF16PtrFromString(p)
+		if err != nil {
+			return false, err
+		}
+		var backed, provider uint32
+		hr, _, _ := wof.Call(uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(&backed)), uintptr(unsafe.Pointer(&provider)), 0, 0)
+		if int32(hr) < 0 {
+			return false, fmt.Errorf("WofIsExternalFile: 0x%x", hr)
+		}
+		return backed != 0 && provider == 2, nil
+	}
+	folderSize := func(root string) (int64, error) {
+		var size int64
+		err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				return nil
+			}
+			if p == root || !d.Type().IsRegular() {
+				return fmt.Errorf("%s: nested link or special file: %w", p, fs.ErrInvalid)
+			}
+			info, err := d.Info()
+			if err == nil {
+				size += info.Size()
+			}
+			return err
+		})
+		return size, err
+	}
 	scanRules := func(g game.Game, sel *Selection, action Action) ([]Rule, int, int64, error) {
 		type scanRule struct {
 			ID      string
@@ -355,6 +397,11 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 			scan := func(root string, match func(string) bool) map[string]struct{} {
 				targets := make(map[string]struct{})
 
+				if filepath.Dir(root) == filepath.Join(streaming, "AudioAssets") {
+					if parent, err := os.Lstat(filepath.Dir(root)); err == nil && !parent.IsDir() {
+						return targets
+					}
+				}
 				info, err := os.Lstat(root)
 				if err != nil {
 					if !errors.Is(err, fs.ErrNotExist) {
@@ -364,7 +411,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 					return targets
 				}
 
-				if info.Mode()&os.ModeSymlink != 0 {
+				if !info.IsDir() {
 					return targets
 				}
 
@@ -526,7 +573,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 			return rules, errs
 		}
 
-		collected, failed := collectRules(g)
+		var failed error
 
 		var keep, drop map[string]bool
 
@@ -546,6 +593,93 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 			keep, drop = selectionSet(sel.Keep), selectionSet(sel.Drop)
 		}
 
+		if action == Folders || action == LinkFolder || action == Compressible || action == Compressed || action == Compress || action == Decompress {
+			r := Rule{ID: "resources"}
+			var total int64
+			folders := action == Folders || action == LinkFolder
+			if folders {
+				r.ID = "folders"
+			}
+			if drop[r.ID] {
+				return nil, 0, 0, nil
+			}
+			selected := func(p string) bool { return !drop[p] && (keep == nil || keep[r.ID] || keep[p]) }
+			if folders {
+				root := filepath.Join(g.Data, "StreamingAssets")
+				for _, p := range []string{g.Data, root} {
+					info, err := os.Lstat(p)
+					if errors.Is(err, fs.ErrNotExist) {
+						return nil, 0, 0, nil
+					}
+					if err != nil {
+						return nil, 0, 0, err
+					}
+					if !info.IsDir() {
+						return nil, 0, 0, nil
+					}
+				}
+				entries, err := os.ReadDir(root)
+				if err != nil {
+					return nil, 0, 0, err
+				}
+				for _, entry := range entries {
+					p := filepath.Join(root, entry.Name())
+					if !entry.IsDir() || !selected(p) || strings.HasPrefix(entry.Name(), ".genshin-") {
+						continue
+					}
+					size, err := folderSize(p)
+					if errors.Is(err, fs.ErrInvalid) {
+						continue
+					}
+					if err != nil {
+						return nil, 0, 0, err
+					}
+					if size > 0 {
+						r.Targets = append(r.Targets, Target{Path: p, SizeBytes: &size})
+						total += size
+					}
+				}
+			} else {
+				if err := wof.Find(); err != nil {
+					return nil, 0, 0, err
+				}
+				_ = filepath.WalkDir(g.Data, func(p string, d fs.DirEntry, err error) error {
+					if err != nil {
+						failed = errors.Join(failed, &PathError{Path: p, Reason: err.Error()})
+						return nil
+					}
+					if !d.Type().IsRegular() || !selected(p) {
+						return nil
+					}
+					info, err := d.Info()
+					if err != nil {
+						failed = errors.Join(failed, &PathError{Path: p, Reason: err.Error()})
+						return nil
+					}
+					size := info.Size()
+					if size == 0 || (size < 4096 && (action == Compressible || action == Compress)) {
+						return nil
+					}
+					compressed, err := external(p)
+					if err != nil {
+						failed = errors.Join(failed, &PathError{Path: p, Reason: err.Error()})
+						return nil
+					}
+					if compressed != (action == Compressed || action == Decompress) {
+						return nil
+					}
+					r.Targets = append(r.Targets, Target{Path: p, SizeBytes: &size})
+					total += size
+					return nil
+				})
+			}
+			if len(r.Targets) == 0 {
+				return nil, 0, 0, failed
+			}
+			return []Rule{r}, len(r.Targets), total, failed
+		}
+
+		collected, failed := collectRules(g)
 		_, index, linkedErr := linkIndex(g)
 		if linkedErr != nil {
 			return nil, 0, 0, linkedErr
@@ -705,7 +839,24 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 					}
 				}
 
-				recorded.Targets = append(recorded.Targets, Target{Path: p})
+				t := Target{Path: p}
+				if action == Linked {
+					entry := index[strings.ToLower(storage.GameRelative(g, p))]
+					lib := filepath.Join(entry.library, filepath.FromSlash(entry.rel))
+					if info, err := os.Lstat(lib); err == nil {
+						size := info.Size()
+						if info.IsDir() {
+							size, err = folderSize(lib)
+							if err != nil {
+								failed = errors.Join(failed, err)
+								continue
+							}
+						}
+						t.SizeBytes = &size
+						total += size
+					}
+				}
+				recorded.Targets = append(recorded.Targets, t)
 			}
 
 			if missing {
@@ -948,8 +1099,9 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 				}
 			case Unstub:
 				err = unstubFile(t.Path)
-			case Link, Unlink:
+			case Link, LinkFolder, Unlink, Compress, Decompress:
 				handled = append(handled, t.Path)
+				continue
 			case Dry, Stubs, Linked:
 				continue
 			}
@@ -1069,6 +1221,186 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 		return within(resolve(root), resolve(p))
 	}
 
+	moveFolder := func(gamePath, libPath, library string, restore bool, hook func(int64)) error {
+		if !strings.EqualFold(filepath.Dir(gamePath), filepath.Join(g.Data, "StreamingAssets")) || !insideDir(g.Root, filepath.Dir(gamePath)) || !insideDir(library, filepath.Dir(libPath)) || insideDir(g.Root, filepath.Dir(libPath)) {
+			return errors.New("invalid resource folder location")
+		}
+		createLink := func() error {
+			err := os.Symlink(libPath, gamePath)
+			if !errors.Is(err, windows.ERROR_PRIVILEGE_NOT_HELD) || len(filepath.VolumeName(libPath)) != 2 {
+				return err
+			}
+			name, _ := windows.UTF16FromString(libPath)
+			substitute, _ := windows.UTF16FromString(`\??\` + libPath)
+			length := 8 + len(substitute) + len(name)
+			if length*2 > 16384 {
+				return windows.ERROR_FILENAME_EXCED_RANGE
+			}
+			buf := make([]uint16, length)
+			buf[0], buf[1] = windows.IO_REPARSE_TAG_MOUNT_POINT&0xffff, windows.IO_REPARSE_TAG_MOUNT_POINT>>16
+			buf[2] = uint16(length*2 - 8)
+			buf[5], buf[6], buf[7] = uint16(len(substitute)*2-2), uint16(len(substitute)*2), uint16(len(name)*2-2)
+			copy(buf[8:], substitute)
+			copy(buf[8+len(substitute):], name)
+			if err = os.Mkdir(gamePath, 0750); err != nil {
+				return err
+			}
+			path, _ := windows.UTF16PtrFromString(gamePath)
+			h, err := windows.CreateFile(path, windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+			if err == nil {
+				var returned uint32
+				err = windows.DeviceIoControl(h, windows.FSCTL_SET_REPARSE_POINT, (*byte)(unsafe.Pointer(&buf[0])), uint32(length*2), nil, 0, &returned, nil)
+				_ = windows.CloseHandle(h)
+			}
+			if err != nil {
+				return errors.Join(err, os.Remove(gamePath))
+			}
+			return nil
+		}
+		src, dst := gamePath, libPath
+		if restore {
+			src, dst = libPath, gamePath
+		}
+		if info, err := os.Lstat(src); err != nil {
+			return err
+		} else if !info.IsDir() {
+			return errors.New("expected a real directory")
+		}
+		linked := restore && linkedTo(gamePath, libPath)
+		if !linked {
+			if _, err := os.Lstat(dst); err == nil {
+				return fs.ErrExist
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+		}
+		if linked {
+			if err := os.Remove(gamePath); err != nil {
+				return err
+			}
+		}
+		err := os.Rename(src, dst)
+		if err == nil {
+			if restore {
+				return nil
+			}
+			if err = createLink(); err != nil {
+				return errors.Join(err, os.Rename(dst, src))
+			}
+			return nil
+		}
+		if linked {
+			if rollback := createLink(); rollback != nil {
+				return errors.Join(err, rollback)
+			}
+		}
+		if !errors.Is(err, windows.ERROR_NOT_SAME_DEVICE) && !errors.Is(err, syscall.EXDEV) {
+			return err
+		}
+
+		stage, err := os.MkdirTemp(filepath.Dir(dst), ".genshin-copy-*")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(stage)
+		var copied int64
+		files := make(map[string]fs.FileInfo)
+		copyFile := windows.NewLazySystemDLL("kernel32.dll").NewProc("CopyFileW")
+		err = filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || p == src {
+				return err
+			}
+			rel, err := filepath.Rel(src, p)
+			if err != nil {
+				return err
+			}
+			target := filepath.Join(stage, rel)
+			if d.IsDir() {
+				return os.Mkdir(target, 0750)
+			}
+			if !d.Type().IsRegular() {
+				return fmt.Errorf("cannot move nested link: %s", p)
+			}
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			from, _ := windows.UTF16PtrFromString(p)
+			to, _ := windows.UTF16PtrFromString(target)
+			ok, _, err := copyFile.Call(uintptr(unsafe.Pointer(from)), uintptr(unsafe.Pointer(to)), 1)
+			if ok == 0 {
+				return &os.PathError{Op: "copy", Path: p, Err: err}
+			}
+			files[rel] = info
+			copied += info.Size()
+			hook(copied)
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		err = filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			rel, err := filepath.Rel(src, p)
+			if err != nil {
+				return err
+			}
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			old := files[rel]
+			if old == nil || !info.Mode().IsRegular() || info.Size() != old.Size() || !info.ModTime().Equal(old.ModTime()) {
+				return fmt.Errorf("source changed during migration: %s", p)
+			}
+			delete(files, rel)
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if len(files) != 0 {
+			return errors.New("source files removed during migration")
+		}
+		if restore {
+			if linked {
+				if !linkedTo(gamePath, libPath) {
+					return errors.New("directory link changed")
+				}
+				if err = os.Remove(gamePath); err != nil {
+					return err
+				}
+			}
+			if err = os.Rename(stage, dst); err != nil {
+				if linked {
+					return errors.Join(err, createLink())
+				}
+				return err
+			}
+			return os.RemoveAll(src)
+		}
+		backup, err := os.MkdirTemp(filepath.Dir(src), ".genshin-move-*")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(backup)
+		original := filepath.Join(backup, "original")
+		if err = os.Rename(stage, dst); err != nil {
+			return err
+		}
+		if err = os.Rename(src, original); err != nil {
+			return errors.Join(err, os.RemoveAll(dst))
+		}
+		if err = createLink(); err != nil {
+			if rollback := os.Rename(original, src); rollback != nil {
+				return errors.Join(err, rollback)
+			}
+			return errors.Join(err, os.RemoveAll(dst))
+		}
+		return os.RemoveAll(original)
+	}
 	writeManifest := func(path string, data []byte) error {
 		if _, err := os.Stat(path); err == nil {
 			if err := prepareWrite(path); err != nil {
@@ -1119,7 +1451,67 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 	}
 
 	switch action {
-	case Link:
+	case Compress, Decompress:
+		system, err := windows.GetSystemDirectory()
+		if err != nil {
+			return Report{}, err
+		}
+		args := []string{"/C", "/EXE:LZX", "/I", "/Q", "/A"}
+		if action == Decompress {
+			args[0], args[1] = "/U", "/EXE"
+		}
+		diskSize := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetCompressedFileSizeW")
+		allocated := func(p string) int64 {
+			name, _ := windows.UTF16PtrFromString(p)
+			var high uint32
+			low, _, err := diskSize.Call(uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(&high)))
+			if uint32(low) == 0xffffffff && err != syscall.Errno(0) {
+				return -1
+			}
+			return int64(high)<<32 | int64(uint32(low))
+		}
+		var processed int64
+		for start := 0; start < len(handled); {
+			end, length := start, 0
+			var before []int64
+			var bytes int64
+			for end < len(handled) && end-start < 64 && bytes < 256<<20 {
+				p := handled[end]
+				length += len(p) + 3
+				if length > 30000 && end > start {
+					break
+				}
+				before = append(before, allocated(p))
+				bytes += *rules[0].Targets[end].SizeBytes
+				end++
+			}
+			cmd := exec.Command(filepath.Join(system, "compact.exe"), append(args, handled[start:end]...)...)
+			cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+			runErr := cmd.Run()
+			for i, p := range handled[start:end] {
+				backed, err := external(p)
+				if err == nil && backed != (action == Compress) {
+					err = runErr
+					if err == nil {
+						err = errors.New("compact.exe left the file unchanged")
+					}
+				}
+				if err != nil {
+					mutationErr = errors.Join(mutationErr, &PathError{Path: p, Reason: err.Error()})
+					continue
+				}
+				done++
+				if action == Compress && before[i] >= 0 {
+					if after := allocated(p); after >= 0 {
+						freed += max(0, before[i]-after)
+					}
+				}
+			}
+			processed += bytes
+			notify(false, end, filesTotal, processed, bytesTotal)
+			start = end
+		}
+	case Link, LinkFolder:
 		type linkResult struct {
 			Linked     int
 			Already    int
@@ -1225,7 +1617,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 				total   int64
 			)
 
-			for _, p := range paths {
+			for i, p := range paths {
 				info, err := os.Stat(p)
 				if err != nil {
 					errs = errors.Join(errs, fmt.Errorf("%s: %w", p, err))
@@ -1233,7 +1625,11 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 					continue
 				}
 
-				if info.Size() == 0 {
+				size := info.Size()
+				if action == LinkFolder {
+					size = *rules[0].Targets[i].SizeBytes
+				}
+				if size == 0 {
 					continue
 				}
 
@@ -1247,8 +1643,8 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 					sec.Links = append(sec.Links, rel)
 				}
 
-				planned = append(planned, job{p, info.Size()})
-				total += info.Size()
+				planned = append(planned, job{p, size})
+				total += size
 			}
 
 			if err := st.Save(); err != nil {
@@ -1261,6 +1657,13 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 			)
 
 			linkFile := func(g game.Game, library, p string, size int64, hook func(int64)) (already bool, moved int64, err error) {
+				if action == LinkFolder {
+					libPath := storage.LibraryPath(g, library, p)
+					if err := os.MkdirAll(filepath.Dir(libPath), 0750); err != nil {
+						return false, 0, err
+					}
+					return false, size, moveFolder(p, libPath, library, false, hook)
+				}
 				_ = (utils.ACL{}).ClearReadOnly(p)
 
 				libPath := storage.LibraryPath(g, library, p)
@@ -1378,13 +1781,10 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 			for _, j := range planned {
 				p := j.path
 
-				info, err := os.Stat(p)
-				if err != nil {
-					errs = errors.Join(errs, fmt.Errorf("%s: %w", p, err))
-
+				if _, err := os.Stat(p); err != nil {
+					errs = errors.Join(errs, err)
 					continue
 				}
-
 				base := doneBytes
 				hook := func(copied int64) {
 					doneBytes = base + copied
@@ -1394,11 +1794,11 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 					}
 				}
 
-				already, moved, lerr := linkFile(g, library, p, info.Size(), hook)
+				already, moved, lerr := linkFile(g, library, p, j.size, hook)
 				if lerr != nil {
-					errs = errors.Join(errs, fmt.Errorf("%s: %w", p, lerr))
+					errs = errors.Join(errs, &PathError{Path: p, Reason: lerr.Error()})
 
-					if _, statErr := os.Lstat(p); statErr == nil {
+					if _, statErr := os.Lstat(p); statErr == nil && !linkedTo(p, storage.LibraryPath(g, library, p)) {
 						rel := storage.GameRelative(g, p)
 						if _, isNew := added[strings.ToLower(rel)]; isNew {
 							sec.Links = slices.DeleteFunc(sec.Links, func(s string) bool { return strings.EqualFold(s, rel) })
@@ -1466,6 +1866,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 			jobs := make([]job, 0, len(paths))
 
 			var total int64
+			var errs error
 
 			for _, p := range paths {
 				rel := storage.GameRelative(g, p)
@@ -1479,8 +1880,15 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 				libPath := filepath.Join(entry.library, filepath.FromSlash(entry.rel))
 
 				size := int64(0)
-				if info, serr := os.Stat(libPath); serr == nil && info.Mode().IsRegular() {
+				if info, serr := os.Stat(libPath); serr == nil {
 					size = info.Size()
+					if info.IsDir() {
+						size, serr = folderSize(libPath)
+						if serr != nil {
+							errs = errors.Join(errs, &PathError{Path: p, Reason: serr.Error()})
+							continue
+						}
+					}
 				}
 
 				jobs = append(jobs, job{rel: entry.rel, game: gamePath, lib: libPath, libRoot: entry.library, libSize: size})
@@ -1490,7 +1898,6 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 			var (
 				unlinked  []string
 				dropped   = make(map[string]struct{}, len(jobs))
-				errs      error
 				doneFiles int
 				doneBytes int64
 			)
@@ -1513,11 +1920,18 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 				}
 
 				moveBack := func(libPath, gamePath, libRoot string, hook func(int64)) error {
+					info, err := os.Lstat(libPath)
+					if err != nil {
+						return err
+					}
+					if info.IsDir() {
+						return moveFolder(gamePath, libPath, libRoot, true, hook)
+					}
 					if err := os.Remove(gamePath); err != nil && !errors.Is(err, fs.ErrNotExist) {
 						return err
 					}
 
-					err := os.Rename(libPath, gamePath)
+					err = os.Rename(libPath, gamePath)
 					if errors.Is(err, syscall.EXDEV) {
 						if err = copyOver(libPath, gamePath, hook); err != nil {
 							return err
@@ -2183,7 +2597,11 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 	case Dry, Stubs, Linked:
 	}
 
-	notify(true, done, filesTotal, freed, bytesTotal)
+	if action == Compress || action == Decompress {
+		notify(true, filesTotal, filesTotal, bytesTotal, bytesTotal)
+	} else {
+		notify(true, done, filesTotal, freed, bytesTotal)
+	}
 
 	report.DoneItems, report.FreedBytes, report.StubbedInstead = done, freed, stubbedInstead
 	report.Failed = errors.Join(scanErr, mutationErr)

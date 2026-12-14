@@ -13,7 +13,10 @@ public sealed partial class MainPage : Page
         Clean,
         Unlock,
         Link,
-        Unlink
+        Folders,
+        Unlink,
+        Compress,
+        Decompress
     }
 
     private static readonly string BackendPath = Path.Combine(AppContext.BaseDirectory, "genshin-cleaner-backend.exe");
@@ -27,6 +30,8 @@ public sealed partial class MainPage : Page
     {
         InitializeComponent();
         DataContext = Loc.Instance;
+        foreach (var item in ((MenuFlyout)PreviewModeButton.Flyout).Items)
+            item.DataContext = Loc.Instance;
 
         LanguageSelect.ItemsSource = L.Languages;
         LanguageSelect.SelectedValue = L.CurrentLocale;
@@ -87,13 +92,7 @@ public sealed partial class MainPage : Page
     private void OnPreviewModeClick(object sender, RoutedEventArgs e)
     {
         if (_state.Busy || _state.Selected is null) return;
-        _mode = _mode switch
-        {
-            PreviewMode.Unlock => PreviewMode.Link,
-            PreviewMode.Link => PreviewMode.Unlink,
-            PreviewMode.Unlink => PreviewMode.Clean,
-            _ => PreviewMode.Unlock
-        };
+        _mode = Enum.Parse<PreviewMode>((string)((MenuFlyoutItem)sender).Tag);
         _ = RefreshPreview();
     }
 
@@ -112,6 +111,9 @@ public sealed partial class MainPage : Page
                 "unstub" => _mode == PreviewMode.Unlock,
                 "delete" => _mode == PreviewMode.Clean,
                 "link" => _mode is PreviewMode.Clean or PreviewMode.Link,
+                "link-folder" => _mode == PreviewMode.Folders,
+                "compress" => _mode == PreviewMode.Compress,
+                "decompress" => _mode == PreviewMode.Decompress,
                 "unlink" => _mode == PreviewMode.Unlink,
                 _ => false
             };
@@ -119,7 +121,7 @@ public sealed partial class MainPage : Page
 
             var rules = _state.Rules;
             string? linkDir = null;
-            if (action == "link")
+            if (action is "link" or "link-folder")
             {
                 var folder = await PickFolderAsync();
                 if (folder is null) return;
@@ -295,6 +297,9 @@ public sealed partial class MainPage : Page
         {
             var result = await _backend.Preview(_mode switch
             {
+                PreviewMode.Folders => "folders",
+                PreviewMode.Compress => "compressible",
+                PreviewMode.Decompress => "compressed",
                 PreviewMode.Unlink => "linked",
                 PreviewMode.Unlock => "stubs",
                 _ => "dry"
@@ -358,16 +363,19 @@ public sealed partial class MainPage : Page
         ReviewPanel.Visibility = !_state.Busy && _state.Rules.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         BackButton.Visibility = ReviewPanel.Visibility;
 
-        var (title, subtitle, nextTitle, empty) = _mode switch
+        var action = _mode switch
         {
-            PreviewMode.Unlock => ("unstub.previewTitle", "unstub.previewSubtitle", "link.previewTitle", "unstub.empty"),
-            PreviewMode.Link => ("link.previewTitle", "link.previewSubtitle", "unlink.previewTitle", "link.empty"),
-            PreviewMode.Unlink => ("unlink.previewTitle", "unlink.previewSubtitle", "review.previewAction", "unlink.empty"),
-            _ => ("review.title", "review.subtitle", "unstub.previewTitle", "review.empty")
+            PreviewMode.Unlock => "unstub",
+            PreviewMode.Link => "link",
+            PreviewMode.Folders => "link-folder",
+            PreviewMode.Unlink => "unlink",
+            PreviewMode.Compress => "compress",
+            PreviewMode.Decompress => "decompress",
+            _ => "review"
         };
-        ReviewTitle.Text = L.Text(title);
-        ReviewSubtitle.Text = L.Text(subtitle);
-        PreviewModeButton.Content = L.Text(nextTitle);
+        ReviewTitle.Text = L.Text(_mode == PreviewMode.Clean ? "review.title" : action + ".previewTitle");
+        ReviewSubtitle.Text = L.Text(_mode == PreviewMode.Clean ? "review.subtitle" : action + ".previewSubtitle");
+        var empty = action + ".empty";
         PreviewModeButton.Visibility = !_state.Busy && _state.Selected is not null ? Visibility.Visible : Visibility.Collapsed;
 
         var unlock = _mode == PreviewMode.Unlock;
@@ -378,10 +386,10 @@ public sealed partial class MainPage : Page
             : Visibility.Collapsed;
         DeleteButton.Visibility = _mode == PreviewMode.Clean ? ReviewPanel.Visibility : Visibility.Collapsed;
 
-        var unlink = _mode == PreviewMode.Unlink;
-        LinkButtonText.Text = L.Text(unlink ? "review.unlink" : "review.link");
-        LinkButton.Tag = unlink ? "unlink" : "link";
-        LinkButton.Visibility = _mode is PreviewMode.Clean or PreviewMode.Link or PreviewMode.Unlink
+        var operation = _mode is PreviewMode.Clean or PreviewMode.Unlock ? "link" : action;
+        LinkButtonText.Text = L.Text(operation + ".primary");
+        LinkButton.Tag = operation;
+        LinkButton.Visibility = _mode != PreviewMode.Unlock
             ? ReviewPanel.Visibility
             : Visibility.Collapsed;
 

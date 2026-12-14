@@ -259,7 +259,7 @@ func main() {
 		root, _ := cmd.Flags().GetString("root")
 
 		var linkDir string
-		if action == cleaner.Link {
+		if action == cleaner.Link || action == cleaner.LinkFolder {
 			linkDir, _ = cmd.Flags().GetString("link-dir")
 		}
 
@@ -332,7 +332,7 @@ func main() {
 				return result{Status: statusFailed, Msg: "no selection given for mutating action"}
 			}
 
-			if action == cleaner.Link && linkDir == "" {
+			if (action == cleaner.Link || action == cleaner.LinkFolder) && linkDir == "" {
 				return result{Status: statusFailed, Msg: "no link library given"}
 			}
 
@@ -437,6 +437,12 @@ func main() {
 		{actionList, "List detected Genshin installations", "list", "listed detected genshin installs"},
 		{cleaner.Dry, "Preview files that would be cleaned", "dry-run", "dry run: files that would be cleaned"},
 		{cleaner.Stubs, "List zero-byte cleanup targets", "stub-scan", "stub scan: 0-byte cleanup targets"},
+		{cleaner.Folders, "List whole StreamingAssets folders", "folders", "folders finished"},
+		{cleaner.LinkFolder, "Move whole folders to a library and link them back", "link-folder", "link-folder finished"},
+		{cleaner.Compressible, "List game data files eligible for NTFS LZX", "compressible", "compressible finished"},
+		{cleaner.Compressed, "List WOF compressed game data files", "compressed", "compressed finished"},
+		{cleaner.Compress, "Apply NTFS LZX compression", "compress", "compress finished"},
+		{cleaner.Decompress, "Remove WOF compression", "decompress", "decompress finished"},
 		{cleaner.Linked, "List files linked to the resource library", "link-scan", "link scan: files symbolic-linked to the resource library"},
 		{cleaner.Delete, "Delete selected cleanup targets", "delete", "deletion finished"},
 		{cleaner.Stub, "Truncate selected files to zero bytes", "stub", "stubbing finished"},
@@ -468,7 +474,7 @@ func main() {
 			sub.MarkFlagsMutuallyExclusive("drop", "selection-file")
 		}
 
-		if action == cleaner.Link {
+		if action == cleaner.Link || action == cleaner.LinkFolder {
 			sub.Flags().String("link-dir", "", "resource library directory")
 		}
 
