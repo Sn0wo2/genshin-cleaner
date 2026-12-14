@@ -22,6 +22,8 @@ jobs:
     permissions:
       contents: read
       security-events: write
+    env:
+      GOAMD64: "v2"
 
     strategy:
       fail-fast: false
@@ -42,7 +44,8 @@ jobs:
       - uses: actions/setup-go@v7
         if: matrix.language == 'go'
         with:
-          go-version-file: go.mod
+          go-version: stable
+          check-latest: true
 
       - uses: github/codeql-action/init@v4
         with:

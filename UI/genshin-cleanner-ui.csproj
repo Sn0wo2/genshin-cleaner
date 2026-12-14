@@ -63,6 +63,7 @@
         <EventSourceSupport>false</EventSourceSupport>
         <DebuggerSupport>false</DebuggerSupport>
         <CsWinRTAotWarningLevel>2</CsWinRTAotWarningLevel>
+        <IlcInstructionSet Condition="'$(GoArch)' == 'amd64'">x86-64-v2</IlcInstructionSet>
     </PropertyGroup>
 
     <Target Name="GenerateBackendManifest" BeforeTargets="BuildGoBackend" Condition="'$(BackendPath)' == '' AND '$(DesignTimeBuild)' != 'true' AND '$(DotNetBuildPass)' == ''" Inputs="..\backend.manifest" Outputs="..\cmd\genshin-cleaner\rsrc_windows_$(GoArch).syso">
@@ -70,7 +71,7 @@
     </Target>
 
     <Target Name="BuildGoBackend" BeforeTargets="BeforeBuild" Condition="'$(BackendPath)' == '' AND '$(DesignTimeBuild)' != 'true' AND '$(DotNetBuildPass)' == ''">
-        <Exec Command="go build -mod=readonly -trimpath -ldflags &quot;-s -w -X main.buildVersion=$(BackendVersion)&quot; -o &quot;$(OutDir)genshin-cleaner-backend.exe&quot; ../cmd/genshin-cleaner" EnvironmentVariables="GOOS=windows;GOARCH=$(GoArch);CGO_ENABLED=0"/>
+        <Exec Command="go build -mod=readonly -trimpath -ldflags &quot;-s -w -X main.buildVersion=$(BackendVersion)&quot; -o &quot;$(OutDir)genshin-cleaner-backend.exe&quot; ../cmd/genshin-cleaner" EnvironmentVariables="GOOS=windows;GOARCH=$(GoArch);CGO_ENABLED=0;GOAMD64=v2"/>
     </Target>
 
     <Target Name="IncludeBackendInPublish" AfterTargets="ComputeFilesToPublish">

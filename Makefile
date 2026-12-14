@@ -1,4 +1,5 @@
 BINARY_NAME ?= genshin-cleaner-backend.exe
+export GOAMD64 ?= v2
 
 .PHONY: lint lint-fix test build clean security ci release dry-release
 

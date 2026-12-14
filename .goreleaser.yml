@@ -6,6 +6,7 @@ builds:
     binary: genshin-cleaner-backend
     env:
       - CGO_ENABLED=0
+      - GOAMD64=v2
     goos:
       - windows
     goarch:
@@ -55,6 +56,7 @@ before:
 
 archives:
   - formats: [zip]
+    name_template: "genshin-cleaner-backend_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
 
 checksum:
   extra_files:
@@ -122,7 +124,7 @@ release:
     >
     > 除 `lite` 版本外, 其余版本均无需额外安装运行时
     >
-    > 你也可以让你的 AI Agent 仅下载后端, 通过 CLI 来 headless 使用: [`genshin-cleaner_{{ .Version }}_windows_amd64.zip`](https://github.com/Sn0wo2/genshin-cleaner/releases/download/{{ .Tag }}/genshin-cleaner_{{ .Version }}_windows_amd64.zip)
+    > 你也可以让你的 AI Agent 仅下载后端, 通过 CLI 来 headless 使用: [`genshin-cleaner-backend_{{ .Version }}_windows_amd64.zip`](https://github.com/Sn0wo2/genshin-cleaner/releases/download/{{ .Tag }}/genshin-cleaner-backend_{{ .Version }}_windows_amd64.zip)
 
     ---
 
@@ -154,7 +156,7 @@ release:
     >
     > No additional runtime installation is required for non-lite builds
     >
-    > You can also have your AI Agent download just the backend and run it in headless mode via the CLI: [`genshin-cleaner_{{ .Version }}_windows_amd64.zip`](https://github.com/Sn0wo2/genshin-cleaner/releases/download/{{ .Tag }}/genshin-cleaner_{{ .Version }}_windows_amd64.zip)
+    > You can also have your AI Agent download just the backend and run it in headless mode via the CLI: [`genshin-cleaner-backend_{{ .Version }}_windows_amd64.zip`](https://github.com/Sn0wo2/genshin-cleaner/releases/download/{{ .Tag }}/genshin-cleaner-backend_{{ .Version }}_windows_amd64.zip)
 
     ---
 
