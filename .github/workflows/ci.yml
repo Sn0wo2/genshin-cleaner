@@ -67,6 +67,14 @@ jobs:
       - name: Build WinUI and backend (x64)
         run: dotnet build UI/genshin-cleanner-ui.csproj -nologo -c Release -p:Platform=x64 -p:RuntimeIdentifier=win-x64
 
+      - uses: actions/upload-artifact@v7
+        with:
+          name: genshin-cleaner-windows-x64
+          path: |
+            UI/bin/x64/Release/net10.0-windows*/win-x64/**
+            !UI/bin/x64/Release/net10.0-windows*/win-x64/**/*.pdb
+          if-no-files-found: error
+          retention-days: 7
 
   autofix:
     needs: check
