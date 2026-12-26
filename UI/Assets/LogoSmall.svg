@@ -1,8 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
-  <circle cx="128" cy="128" r="128" fill="#000"/>
-  <g fill="none" stroke="#FFF">
-    <circle cx="128" cy="128" r="106" stroke-width="16"/>
-    <ellipse cx="128" cy="128" rx="92" ry="32" transform="rotate(-24 128 128)" stroke-width="13"/>
+  <g transform="translate(122 135) rotate(42)">
+    <path fill="#000" d="M-17 0V-119L-21-133L0-163L21-133L17-119V0Z"/>
+    <path fill="#fff" d="M-8 0V-122L-11-133L0-149L11-133L8-122V0Z"/>
+    <path fill="#000" d="M-33 7Q-31-21 0-22Q31-21 33 7L38 21Q43 65 75 87Q22 128-65 105Q-36 72-38 21Z"/>
+    <path fill="#fff" d="M-26 15Q-24-10 0-10Q24-10 26 15L0 9Z"/>
+    <path fill="#fff" d="M-28 32L0 26L28 32Q34 65 58 86L39 95Q23 79 16 54Q18 79 27 98L4 101L-4 63L-8 101L-46 99Q-29 72-28 32Z"/>
   </g>
-  <path d="M128 52C135.6 114.32 141.68 120.4 204 128C141.68 135.6 135.6 141.68 128 204C120.4 141.68 114.32 135.6 52 128C114.32 120.4 120.4 114.32 128 52Z" fill="#FFF" stroke="#000" stroke-width="18" paint-order="stroke"/>
+  <path fill="#000" d="M60 9L76 47L114 63L76 79L60 117L44 79L6 63L44 47Z"/>
+  <path fill="#fff" d="M60 32L69 54L91 63L69 72L60 94L51 72L29 63L51 54Z"/>
+  <path fill="#000" d="M202 125Q209 172 249 181Q209 190 202 237Q195 190 155 181Q195 172 202 125Z"/>
+  <path fill="#fff" d="M202 160L217 181L202 202L187 181Z"/>
 </svg>
