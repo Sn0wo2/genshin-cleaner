@@ -107,13 +107,14 @@ public sealed partial class MainPage : Component
             if (result.Succeeded)
             {
                 var failed = outcome?.Failed ?? [];
+                var summary = outcome?.Manifests is { } report ? "\n\n" + report : "";
                 if (result.Partial)
                     await ShowInfo(L.Text(action + ".partialTitle"),
-                        result.Msg + DisplayFormat.Failures(failed));
+                        result.Msg + summary + DisplayFormat.Failures(failed));
                 else
                     await ShowInfo(L.Text(action + ".doneTitle"),
                         L.Format(action + ".doneBody", outcome?.DoneItems ?? 0, count,
-                            DisplayFormat.Bytes(outcome?.FreedBytes ?? 0), bytes));
+                            DisplayFormat.Bytes(outcome?.FreedBytes ?? 0), bytes) + summary);
 
                 _state.RemoveCompleted(files, failed);
                 needsRefresh = false;

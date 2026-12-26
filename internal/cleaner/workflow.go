@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"crypto/md5"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,10 +15,8 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,6 +27,7 @@ import (
 	"github.com/Sn0wo2/genshin-cleaner/internal/game"
 	"github.com/Sn0wo2/genshin-cleaner/internal/storage"
 	"github.com/Sn0wo2/genshin-cleaner/internal/utils"
+	"github.com/cespare/xxhash/v2"
 	"github.com/hashicorp/go-version"
 	"golang.org/x/sys/windows"
 )
@@ -46,6 +46,7 @@ const (
 	Compress     Action = "compress"
 	Decompress   Action = "decompress"
 	Dry          Action = "dry"
+	Verify       Action = "verify"
 	Stubs        Action = "stubs"
 	Linked       Action = "linked"
 	Delete       Action = "delete"
@@ -59,14 +60,27 @@ func (a Action) Mutates() bool {
 	switch a {
 	case Dedupe, Detach, Delete, Stub, Unstub, Link, LinkFolder, Compress, Decompress, Unlink:
 		return true
-	case Dry, Stubs, Linked, Duplicates, Hardlinks, Folders, Compressible, Compressed:
+	case Dry, Verify, Stubs, Linked, Duplicates, Hardlinks, Folders, Compressible, Compressed:
 		return false
 	default:
 		return false
 	}
 }
 
+type ManifestReport struct {
+	PermissionDenied bool     `json:"permissionDenied,omitempty"`
+	Revisions        []string `json:"revisions,omitempty"`
+	Found            int      `json:"found"`
+	Parsed           int      `json:"parsed"`
+	Changed          int      `json:"changed"`
+	Verified         int      `json:"verified"`
+	Stubs            int      `json:"stubs"`
+	Matched          int      `json:"matched"`
+	Problems         []string `json:"problems,omitempty"`
+}
+
 type Report struct {
+	Manifests      *ManifestReport
 	Rules          []Rule
 	TotalItems     int
 	TotalBytes     int64
@@ -88,6 +102,28 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 
 	if (action == Link || action == LinkFolder) && linkDir == "" {
 		return Report{}, errors.New("no link library given")
+	}
+
+	if action == Stub || action == Delete || action == Unstub || action == Verify {
+		root, err := filepath.EvalSymlinks(g.Root)
+		if err != nil {
+			return Report{}, err
+		}
+
+		name := fmt.Sprintf("Global\\genshin-cleaner-%x", sha256.Sum256([]byte(strings.ToLower(root))))
+
+		h, err := windows.CreateMutex(nil, false, windows.StringToUTF16Ptr(name))
+		if h != 0 {
+			defer func() { _ = windows.CloseHandle(h) }()
+		}
+
+		if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+			return Report{}, errors.New("another inventory operation is running for this installation")
+		}
+
+		if err != nil {
+			return Report{}, err
+		}
 	}
 
 	type linkEntry struct {
@@ -130,15 +166,23 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 		return strings.EqualFold(filepath.Clean(target), filepath.Clean(libPath))
 	}
 
-	manifestBases := func(g game.Game) []string {
+	manifestBases := func(persistentFirst bool) []string {
 		streaming := filepath.Join(g.Data, "StreamingAssets")
 		persistent := filepath.Join(g.Data, "Persistent")
-		bases := append(make([]string, 0, 10), g.Root, g.Data, streaming, persistent)
+		bases := append(make([]string, 0, 16), g.Root, g.Data)
 
-		for _, dir := range []string{streaming, persistent} {
+		dirs := []string{streaming, persistent}
+		if persistentFirst {
+			slices.Reverse(dirs)
+		}
+
+		for _, dir := range dirs {
+			bases = append(bases, dir)
 			for _, sub := range []string{"AssetBundles", "AudioAssets", "VideoAssets"} {
 				bases = append(bases, filepath.Join(dir, sub))
 			}
+
+			bases = append(bases, filepath.Join(dir, "VideoAssets", "StandaloneWindows64"), filepath.Join(dir, "AudioAssets", "BeyondUGC"), filepath.Join(dir, "AudioAssets", "MusicGame"))
 		}
 
 		return bases
@@ -152,35 +196,69 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 		Hash       string `json:"hash"`
 	}
 
-	forEachBackupEntry := func(data []byte, visit func(key string, line []byte)) {
-		for line := range bytes.SplitSeq(data, []byte("\n")) {
-			trimmed := bytes.TrimRight(line, "\r\n")
+	inventoryName := func(name string) bool {
+		name = strings.ToLower(name)
+		if strings.Contains(name, ".fufu_orig") || strings.Contains(name, ".backup.") || strings.HasSuffix(name, "~") {
+			return false
+		}
 
-			var e manifestEntry
-			if json.Unmarshal(trimmed, &e) != nil || e.RemoteName == "" || e.FileSize <= 0 {
-				continue
+		switch filepath.Ext(name) {
+		case ".bak", ".tmp", ".old", ".orig", ".backup":
+			return false
+		}
+
+		return strings.Contains(name, "_versions") || strings.HasPrefix(name, "versions_") || strings.HasSuffix(name, "pkg_version") || strings.Contains(name, "audio") && strings.Contains(name, "versions")
+	}
+	sparseStub := func(p string, info fs.FileInfo) (bool, error) {
+		if info == nil || info.Size() == 0 {
+			return false, nil
+		}
+
+		attr, ok := info.Sys().(*syscall.Win32FileAttributeData)
+		if !ok || attr.FileAttributes&windows.FILE_ATTRIBUTE_SPARSE_FILE == 0 || info.Mode().Perm()&0o200 != 0 {
+			return false, nil
+		}
+
+		f, err := os.Open(p)
+		if err != nil {
+			return false, err
+		}
+		defer func() { _ = f.Close() }()
+
+		var standard struct {
+			AllocationSize, EndOfFile int64
+			Links                     uint32
+			DeletePending, Directory  byte
+			_                         [2]byte
+		}
+
+		err = windows.GetFileInformationByHandleEx(windows.Handle(f.Fd()), windows.FileStandardInfo, (*byte)(unsafe.Pointer(&standard)), uint32(unsafe.Sizeof(standard))) // #nosec G103 -- Aligned FILE_STANDARD_INFO.
+		if err != nil || standard.Links != 1 {
+			return false, err
+		}
+
+		if standard.AllocationSize == 0 {
+			return true, nil
+		}
+
+		var data, zero [32 << 10]byte
+		for left := info.Size(); left > 0; {
+			n := min(left, int64(len(data)))
+			if _, err := io.ReadFull(f, data[:n]); err != nil {
+				return false, err
 			}
 
-			visit(strings.ToLower(e.RemoteName), bytes.Clone(trimmed))
-		}
-	}
+			if !bytes.Equal(data[:n], zero[:n]) {
+				return false, nil
+			}
 
-	manifestBackupEntries := func(path string) (map[string][]byte, error) {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, err
+			left -= n
 		}
 
-		out := make(map[string][]byte)
-
-		forEachBackupEntry(data, func(key string, line []byte) {
-			out[key] = line
-		})
-
-		return out, nil
+		return true, nil
 	}
 
-	stubbedPaths := func(g game.Game) ([]string, error) {
+	stubbedPaths := func(g game.Game, sizes map[string]int64) ([]string, error) {
 		backupRoot := filepath.Clean(storage.BackupRoot(g))
 
 		var (
@@ -214,7 +292,18 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 				return err
 			}
 
-			if info.Size() != 0 {
+			stub, err := sparseStub(p, info)
+			if err != nil {
+				failed = errors.Join(failed, &os.PathError{Op: "inspect sparse stub", Path: p, Err: err})
+
+				return nil
+			}
+
+			if inventoryName(d.Name()) && (info.Size() != 0 || action != Stubs && action != Unstub) {
+				return nil
+			}
+
+			if info.Size() != 0 && !stub {
 				return nil
 			}
 
@@ -231,6 +320,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 				}
 			}
 
+			sizes[strings.ToLower(filepath.Clean(p))] = info.Size()
 			out = append(out, p)
 
 			return nil
@@ -340,7 +430,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 						return nil
 					}
 
-					if entry.IsDir() {
+					if entry.IsDir() || inventoryName(entry.Name()) {
 						return nil
 					}
 
@@ -558,7 +648,14 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 					return nil
 				}
 
-				if split || info.Size() > 0 {
+				stub, err := sparseStub(p, info)
+				if err != nil {
+					failed = errors.Join(failed, &PathError{Path: p, Reason: err.Error()})
+
+					return nil
+				}
+
+				if split || info.Size() > 0 && !stub {
 					bySize[info.Size()] = append(bySize[info.Size()], p)
 				}
 
@@ -762,7 +859,15 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 					}
 
 					size := info.Size()
-					if size == 0 || (size < 4096 && (action == Compressible || action == Compress)) {
+
+					stub, err := sparseStub(p, info)
+					if err != nil {
+						failed = errors.Join(failed, &PathError{Path: p, Reason: err.Error()})
+
+						return nil
+					}
+
+					if stub || size == 0 || (size < 4096 && (action == Compressible || action == Compress)) {
 						return nil
 					}
 
@@ -837,21 +942,18 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 
 		var (
 			paths  []string
-			locked map[string]bool
+			locked map[string]int64
 		)
 
 		if stubScan {
 			var err error
 
-			paths, err = stubbedPaths(g)
+			locked = make(map[string]int64)
+			paths, err = stubbedPaths(g, locked)
 			failed = errors.Join(failed, err)
-
-			locked = make(map[string]bool, len(paths))
-			for _, p := range paths {
-				locked[strings.ToLower(filepath.Clean(p))] = true
-			}
 		}
 
+		seen := make(map[string]bool)
 		for _, r := range collected {
 			if len(r.Targets) == 0 || drop[r.ID] {
 				continue
@@ -868,7 +970,13 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 
 				selected = true
 
-				_, isLinked := linked[strings.ToLower(filepath.Clean(p))]
+				key := strings.ToLower(filepath.Clean(p))
+				if seen[key] {
+					continue
+				}
+
+				seen[key] = true
+				_, isLinked := linked[key]
 
 				info, err := stat(p)
 				if err != nil {
@@ -890,7 +998,15 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 				}
 
 				size := info.Size()
-				if stubScan != (size == 0) || stubScan && !locked[strings.ToLower(filepath.Clean(p))] {
+				if stubScan {
+					if _, ok := locked[strings.ToLower(filepath.Clean(p))]; !ok {
+						continue
+					}
+				} else if stub, err := sparseStub(p, info); err != nil {
+					failed = errors.Join(failed, &PathError{Path: p, Reason: err.Error()})
+
+					continue
+				} else if size == 0 || stub {
 					continue
 				}
 
@@ -934,7 +1050,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 		case Linked, Unlink:
 			paths = slices.Sorted(maps.Values(linked))
 			recorded.ID = "linkedMissing"
-		case Dry, Delete, Stub, Link, Duplicates, Dedupe, Hardlinks, Detach, Folders, LinkFolder, Compressible, Compressed, Compress, Decompress:
+		case Verify, Dry, Delete, Stub, Link, Duplicates, Dedupe, Hardlinks, Detach, Folders, LinkFolder, Compressible, Compressed, Compress, Decompress:
 		}
 
 		if len(paths) > 0 {
@@ -965,7 +1081,9 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 
 				t := Target{Path: p}
 				if stubScan {
-					t.SizeBytes = new(int64)
+					size := locked[strings.ToLower(filepath.Clean(p))]
+					t.SizeBytes = &size
+					total += size
 				}
 
 				if action == Linked {
@@ -1000,10 +1118,20 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 		return out, count, total, failed
 	}
 
-	rules, count, total, scanErr := scanRules(g, sel, action)
+	var (
+		rules   []Rule
+		count   int
+		total   int64
+		scanErr error
+	)
+
+	resync := action == Stub && sel.Keep != nil && len(*sel.Keep) == 0
+	if action != Verify && !resync {
+		rules, count, total, scanErr = scanRules(g, sel, action)
+	}
 
 	report := Report{Rules: rules, TotalItems: count, TotalBytes: total, Failed: scanErr}
-	if !action.Mutates() {
+	if !action.Mutates() && action != Verify {
 		return report, nil
 	}
 
@@ -1011,99 +1139,61 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 		return Report{}, fmt.Errorf("failed to scan cleanup targets: %w", scanErr)
 	}
 
-	if running, err := game.Running(); err != nil {
-		return Report{}, fmt.Errorf("cannot check whether genshin is running: %w", err)
-	} else if running {
-		return Report{}, errors.New("genshin is running, close it before cleaning")
+	if action.Mutates() {
+		if running, err := game.Running(); err != nil {
+			return Report{}, fmt.Errorf("cannot check whether genshin is running: %w", err)
+		} else if running {
+			return Report{}, errors.New("genshin is running, close it before cleaning")
+		}
 	}
-
 	var tracked map[string]struct{}
 
-	manifests := func(g game.Game) ([]string, error) {
+	manifests := func() ([]string, error) {
+		var found []string
 		entries, err := os.ReadDir(g.Root)
 		if err != nil {
 			return nil, err
 		}
 
-		var (
-			found []string
-			errs  error
-		)
-
-		for _, entry := range entries {
-			if !entry.IsDir() && strings.HasSuffix(strings.ToLower(entry.Name()), "pkg_version") {
-				found = append(found, filepath.Join(g.Root, entry.Name()))
+		for _, e := range entries {
+			if e.Type().IsRegular() && strings.HasSuffix(strings.ToLower(e.Name()), "pkg_version") {
+				found = append(found, filepath.Join(g.Root, e.Name()))
 			}
 		}
 
-		err = filepath.WalkDir(filepath.Join(g.Data, "Persistent"), func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				if os.IsNotExist(err) {
+		var failed error
+
+		for _, dir := range []string{"StreamingAssets", "Persistent"} {
+			root := filepath.Join(g.Data, dir)
+			err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+				if err != nil {
+					if p != root || !errors.Is(err, fs.ErrNotExist) {
+						failed = errors.Join(failed, err)
+					}
 					return nil
 				}
 
-				errs = errors.Join(errs, err)
-
-				return nil
-			}
-
-			if d.IsDir() {
-				return nil
-			}
-
-			name := strings.ToLower(d.Name())
-			if strings.Contains(name, ".fufu_orig") || strings.Contains(name, ".backup.") {
-				return nil
-			}
-
-			for _, suffix := range [...]string{".bak", ".orig", ".tmp", ".backup", ".old", "~"} {
-				if strings.HasSuffix(name, suffix) {
+				if !d.Type().IsRegular() {
 					return nil
 				}
-			}
 
-			if (strings.Contains(name, "versions") && strings.Contains(name, "persist")) ||
-				(strings.Contains(name, "audio") && strings.Contains(name, "versions")) {
-				found = append(found, path)
-			}
-
-			return nil
-		})
-		if err != nil {
-			errs = errors.Join(errs, err)
-		}
-
-		streaming := filepath.Join(g.Data, "StreamingAssets")
-		for _, path := range []string{
-			filepath.Join(streaming, "res_versions_streaming"),
-			filepath.Join(streaming, "data_versions_streaming"),
-			filepath.Join(streaming, "silence_versions_streaming"),
-			filepath.Join(streaming, "VideoAssets", "video_versions_streaming"),
-		} {
-			info, err := os.Stat(path)
-			if err != nil {
-				if !errors.Is(err, fs.ErrNotExist) {
-					errs = errors.Join(errs, err)
+				if inventoryName(d.Name()) {
+					found = append(found, p)
 				}
 
-				continue
-			}
-
-			if !info.IsDir() {
-				found = append(found, path)
-			}
+				return nil
+			})
+			failed = errors.Join(failed, err)
 		}
-
 		slices.Sort(found)
 
-		return found, errs
+		return found, failed
 	}
-
 	if action == Delete {
-		bases := manifestBases(g)
+		bases := manifestBases(false)
 		tracked = make(map[string]struct{}, 8192)
 
-		found, err := manifests(g)
+		found, err := manifests()
 		if err != nil {
 			return Report{}, fmt.Errorf("cannot read the persist manifests: %w", err)
 		}
@@ -1120,7 +1210,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 					LocalName  string `json:"localName"`
 				}
 
-				if json.Unmarshal(bytes.TrimSpace(line), &entry) != nil {
+				if json.Unmarshal(bytes.TrimSpace(bytes.TrimPrefix(line, []byte("\xef\xbb\xbf"))), &entry) != nil {
 					if len(bytes.TrimSpace(line)) == 0 {
 						continue
 					}
@@ -1133,7 +1223,10 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 						continue
 					}
 
-					rel := filepath.FromSlash(name)
+					rel := filepath.FromSlash(strings.TrimPrefix(name, "/"))
+					if !filepath.IsLocal(rel) {
+						continue
+					}
 					for _, base := range bases {
 						tracked[strings.ToLower(filepath.Join(base, rel))] = struct{}{}
 					}
@@ -1144,7 +1237,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 
 	var (
 		handled        []string
-		stubbed        []string
+		sizes          = make(map[string]int64)
 		freed          int64
 		done           int
 		stubbedInstead int
@@ -1164,65 +1257,96 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 		if _, err := (utils.ACL{}).LegacyLock(path, true); err != nil {
 			return err
 		}
-
 		return (utils.ACL{}).ClearReadOnly(path)
 	}
 
-	prepareWrite := func(path string) error {
-		err := (utils.ACL{}).ClearReadOnly(path)
-		if err == nil {
+	stubFile := func(path string, size int64) (err error) {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+
+		if inventoryName(filepath.Base(path)) {
+			return errors.New("cannot stub inventory")
+		}
+
+		if info.Mode().Type() == fs.ModeIrregular {
+			if backed, err := external(path); err != nil || !backed {
+				return errors.Join(errors.New("unsupported reparse point"), err)
+			}
+		} else if !info.Mode().IsRegular() {
+			return errors.New("not a regular file")
+		}
+
+		if info.Size() != size || size <= 0 {
+			return errors.New("stub target changed or is not a regular file")
+		}
+
+		if info.Mode().Perm()&0o200 == 0 {
+			if err := (utils.ACL{}).ClearReadOnly(path); err != nil {
+				return err
+			}
+			defer func() { err = errors.Join(err, (utils.ACL{}).SetReadOnly(path)) }()
+		}
+
+		var h windows.Handle
+		for retry := false; ; retry = true {
+			h, err = windows.CreateFile(windows.StringToUTF16Ptr(path), windows.GENERIC_READ|windows.GENERIC_WRITE, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+			if err != nil {
+				return err
+			}
+
+			var data windows.ByHandleFileInformation
+			if err := windows.GetFileInformationByHandle(h, &data); err != nil {
+				return errors.Join(err, windows.CloseHandle(h))
+			}
+
+			if data.NumberOfLinks != 1 || int64(data.FileSizeHigh)<<32|int64(data.FileSizeLow) != size {
+				return errors.Join(errors.New("cannot stub a linked or changed file"), windows.CloseHandle(h))
+			}
+
+			if data.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+				break
+			}
+
+			if err := windows.CloseHandle(h); err != nil {
+				return err
+			}
+
+			if backed, err := external(path); retry || err != nil || !backed {
+				return errors.Join(errors.New("unsupported reparse point"), err)
+			}
+
+			system, err := windows.GetSystemDirectory()
+			if err != nil {
+				return err
+			}
+
+			cmd := exec.Command(filepath.Join(system, "compact.exe"), "/U", "/EXE", "/Q", "/A", path) // #nosec G204 -- Fixed system executable.
+
+			cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+			if err := cmd.Run(); err != nil {
+				return err
+			}
+		}
+
+		defer func() { err = errors.Join(err, windows.CloseHandle(h)) }()
+
+		var n uint32
+		if err := windows.DeviceIoControl(h, windows.FSCTL_SET_SPARSE, nil, 0, nil, 0, &n, nil); err != nil {
+			return err
+		}
+
+		var span [16]byte
+		binary.LittleEndian.PutUint64(span[8:], uint64(size))
+
+		if err := windows.DeviceIoControl(h, windows.FSCTL_SET_ZERO_DATA, &span[0], uint32(len(span)), nil, 0, &n, nil); err != nil {
+			return err
+		}
+
+		if info.Mode().Perm()&0o200 == 0 {
 			return nil
 		}
-
-		if uerr := unstubFile(path); uerr != nil {
-			return errors.Join(err, uerr)
-		}
-
-		return nil
-	}
-
-	stubFile := func(path string) error {
-		if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
-			return errors.New("refusing to stub a symbolic link; unlink it first")
-		}
-
-		if _, err := os.Stat(path); err == nil {
-			f, err := os.Open(path) // #nosec G304 -- Inspect the selected file's link count by handle.
-			if err != nil {
-				return err
-			}
-
-			var info windows.ByHandleFileInformation
-
-			err = windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info)
-			_ = f.Close()
-
-			if err != nil {
-				return err
-			}
-
-			if info.NumberOfLinks > 1 {
-				return errors.New("detach hard links before stubbing")
-			}
-
-			if err := prepareWrite(path); err != nil {
-				return err
-			}
-		}
-
-		werr := os.WriteFile(path, nil, 0o600)
-		if werr != nil {
-			if uerr := unstubFile(path); uerr != nil {
-				return errors.Join(werr, uerr)
-			}
-
-			werr = os.WriteFile(path, nil, 0o600)
-		}
-
-		if werr != nil {
-			return werr
-		}
-
 		return (utils.ACL{}).SetReadOnly(path)
 	}
 
@@ -1320,7 +1444,7 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 
 	for _, r := range report.Rules {
 		for _, t := range r.Targets {
-			if t.SizeBytes == nil && action != Unlink && action != Unstub {
+			if t.SizeBytes == nil && action != Unlink {
 				continue
 			}
 
@@ -1337,33 +1461,32 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 				}
 
 				if action == Stub || isTracked {
-					err = stubFile(t.Path)
+					err = stubFile(t.Path, *t.SizeBytes)
 				} else {
 					err = os.RemoveAll(t.Path)
 				}
 			case Unstub:
 				info, statErr := os.Lstat(t.Path)
+
+				stub, inspectErr := sparseStub(t.Path, info)
 				switch {
 				case statErr != nil:
 					err = statErr
-				case !info.Mode().IsRegular() || info.Size() != 0:
-					err = errors.New("not an empty regular file")
+				case inspectErr != nil:
+					err = inspectErr
+				case !info.Mode().IsRegular() || info.Size() != 0 && !stub:
+					err = errors.New("not a stub")
 				default:
-					err = unstubFile(t.Path)
-					if err == nil {
-						var f *os.File
+					sizes[strings.ToLower(filepath.Clean(t.Path))] = info.Size()
+					handled = append(handled, t.Path)
 
-						f, err = os.OpenFile(t.Path, os.O_WRONLY, 0)
-						if err == nil {
-							err = f.Close()
-						}
-					}
+					continue
 				}
 			case Link, LinkFolder, Unlink, Compress, Decompress:
 				handled = append(handled, t.Path)
 
 				continue
-			case Dry, Stubs, Linked, Duplicates, Hardlinks, Folders, Compressible, Compressed:
+			case Dry, Verify, Stubs, Linked, Duplicates, Hardlinks, Folders, Compressible, Compressed:
 				continue
 			}
 
@@ -1387,12 +1510,8 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 				notify(true, done, filesTotal, freed, bytesTotal)
 			}
 
-			if action == Unstub {
-				handled = append(handled, t.Path)
-			}
-
 			if action == Stub || isTracked {
-				stubbed = append(stubbed, t.Path)
+				handled = append(handled, t.Path)
 			}
 		}
 	}
@@ -1710,11 +1829,15 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 
 		return os.RemoveAll(original)
 	}
-	writeManifest := func(path string, data []byte) error {
-		if _, err := os.Stat(path); err == nil {
-			if err := prepareWrite(path); err != nil {
-				return err
-			}
+
+	writeManifest := func(path string, data []byte) (err error) {
+		info, err := os.Lstat(path)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+
+		if info != nil && !info.Mode().IsRegular() {
+			return &PathError{Path: path, Reason: "unsupported inventory target"}
 		}
 
 		tmp, err := os.CreateTemp(filepath.Dir(path), ".manifest-*.tmp")
@@ -1732,31 +1855,138 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 		}
 
 		err = tmp.Close()
+		if err == nil && info != nil && info.Mode().Perm()&0o200 == 0 {
+			err = (utils.ACL{}).ClearReadOnly(path)
+			if err == nil {
+				defer func() { err = errors.Join(err, (utils.ACL{}).SetReadOnly(path)) }()
+			}
+		}
 		if err == nil {
 			err = os.Rename(tmpName, path)
 		}
 
 		if err != nil {
 			_ = os.Remove(tmpName)
-		}
 
-		return err
-	}
-
-	updateBaseHash := func(g game.Game, path string, data []byte) error {
-		streaming := filepath.Join(g.Data, "StreamingAssets")
-		if !strings.EqualFold(filepath.Clean(path), filepath.Join(streaming, "res_versions_streaming")) {
-			return nil
-		}
-
-		sum := md5.Sum(data)
-		hashPath := filepath.Join(g.Data, "Persistent", "base_res_version_hash")
-
-		if err := os.MkdirAll(filepath.Dir(hashPath), 0o750); err != nil {
 			return err
 		}
 
-		return writeManifest(hashPath, []byte(hex.EncodeToString(sum[:])))
+		check, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+
+		if !bytes.Equal(check, data) {
+			return &PathError{Path: path, Reason: "read-back mismatch"}
+		}
+
+		return nil
+	}
+	if action == Stub || action == Delete || action == Verify {
+		_, err := stubbedPaths(g, sizes)
+		mutationErr = errors.Join(mutationErr, err)
+
+		for _, p := range handled {
+			if _, ok := sizes[strings.ToLower(filepath.Clean(p))]; !ok {
+				mutationErr = errors.Join(mutationErr, &PathError{Path: p, Reason: "stub verification failed"})
+			}
+		}
+	}
+
+	type digest struct{ md5, hash string }
+
+	zeros := map[int64]digest{0: {EmptyFileMD5, EmptyFileHash}}
+
+	if len(sizes) > 0 {
+		for _, size := range sizes {
+			zeros[size] = digest{}
+		}
+
+		md, xx := md5.New(), xxhash.New() // #nosec G401 -- Game manifest format.
+		buf := make([]byte, 1<<20)
+
+		var offset int64
+		for _, size := range slices.Sorted(maps.Keys(zeros)) {
+			for offset < size {
+				block := buf[:min(int64(len(buf)), size-offset)]
+				md.Write(block)
+				_, _ = xx.Write(block)
+				offset += int64(len(block))
+			}
+
+			zeros[size] = digest{hex.EncodeToString(md.Sum(nil)), fmt.Sprintf("%016x", xx.Sum64())}
+		}
+	}
+
+	bases := manifestBases(false)
+	persistent := filepath.Join(g.Data, "Persistent")
+	preferred := manifestBases(true)
+	lookup := func(p string) (string, bool) {
+		key := strings.ToLower(p)
+		if _, ok := sizes[key]; ok {
+			return key, true
+		}
+
+		const video = "\\videoassets\\"
+
+		root, name, ok := strings.Cut(key, video)
+		if !ok {
+			return "", false
+		}
+
+		const platform = "standalonewindows64\\"
+
+		alt, nested := strings.CutPrefix(name, platform)
+		if !nested {
+			alt = platform + name
+		}
+
+		_, ok = sizes[root+video+alt]
+		if ok {
+			_, err := os.Lstat(p)
+			ok = errors.Is(err, fs.ErrNotExist)
+		}
+
+		return root + video + alt, ok
+	}
+	stubPath := func(manifest string, e manifestEntry) (string, bool) {
+		roots := bases
+		if strings.HasPrefix(manifest, persistent+string(filepath.Separator)) {
+			roots = preferred
+		}
+
+		local := strings.TrimPrefix(e.LocalName, "/")
+		for _, name := range []string{local, strings.TrimPrefix(e.RemoteName, "/")} {
+			if len(sizes) == 0 || !filepath.IsLocal(name) {
+				continue
+			}
+
+			for i, base := range roots {
+				if path, ok := lookup(filepath.Join(base, name)); ok {
+					if local != "" && name != local {
+						if !filepath.IsLocal(local) {
+							return "", false
+						}
+
+						for _, root := range roots {
+							if _, err := os.Lstat(filepath.Join(root, local)); !errors.Is(err, fs.ErrNotExist) {
+								return "", false
+							}
+						}
+					}
+
+					for _, earlier := range roots[:i] {
+						if _, err := os.Lstat(filepath.Join(earlier, name)); !errors.Is(err, fs.ErrNotExist) {
+							return "", false
+						}
+					}
+
+					return path, true
+				}
+			}
+		}
+
+		return "", false
 	}
 
 	switch action {
@@ -1958,7 +2188,14 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 					size = *rules[0].Targets[i].SizeBytes
 				}
 
-				if size == 0 {
+				stub, err := sparseStub(p, info)
+				if err != nil {
+					errs = errors.Join(errs, &PathError{Path: p, Reason: err.Error()})
+
+					continue
+				}
+
+				if size == 0 || stub {
 					continue
 				}
 
@@ -2368,570 +2605,490 @@ func Run(g game.Game, action Action, sel *Selection, linkDir string, progress fu
 		done = len(unlinked)
 
 		_ = caelum.Info(fmt.Sprintf("unlink: moved back %d independent copies", len(unlinked)), caelum.String("source", "backend"))
-	case Unstub:
-		unstubManifests := func(g game.Game, paths []string) (int, error) {
-			backup := storage.VersionBackup(g)
-			if _, err := os.Stat(backup); err != nil {
+	case Stub, Delete, Verify, Unstub:
+		if len(sizes) == 0 && action != Verify && action != Stub {
+			break
+		}
+
+		files, scanFailed := manifests()
+		stats := &ManifestReport{Found: len(files), Stubs: len(sizes)}
+		report.Manifests = stats
+
+		for _, dir := range []string{filepath.Join(g.Data, "StreamingAssets", "AssetBundles"), persistent} {
+			for _, name := range []string{"res_revision", "res_revision_eternal", "data_revision", "silence_revision", "audio_revision"} {
+				path := filepath.Join(dir, name)
+
+				raw, err := os.ReadFile(path) // #nosec G304 -- Fixed local revision markers.
 				if errors.Is(err, fs.ErrNotExist) {
-					return 0, nil
+					continue
 				}
 
-				return 0, err
+				value := strings.TrimSpace(string(raw))
+				if _, parseErr := strconv.ParseUint(value, 10, 64); err != nil || parseErr != nil {
+					stats.Problems = append(stats.Problems, path+" (unreadable revision)")
+
+					continue
+				}
+
+				stats.Revisions = append(stats.Revisions, filepath.Base(dir)+"/"+name+" = "+value)
+			}
+		}
+
+		matched := make(map[string]bool)
+		inventoryErr := scanFailed
+		stats.PermissionDenied = errors.Is(mutationErr, fs.ErrPermission) || errors.Is(scanErr, fs.ErrPermission) || errors.Is(scanFailed, fs.ErrPermission)
+		verifyOnly := action == Verify
+		restore := action == Unstub
+		bom := []byte("\xef\xbb\xbf")
+		keyOf := func(e manifestEntry) string { return strings.ToLower(cmp.Or(e.RemoteName, e.LocalName)) }
+		patch := func(line []byte, size int64, sum digest) ([]byte, error) {
+			dec := json.NewDecoder(bytes.NewReader(line))
+			if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+				return nil, errors.New("expected JSON object")
 			}
 
-			bases := manifestBases(g)
+			var (
+				out  bytes.Buffer
+				last int64
+			)
 
-			hit := make(map[string]struct{}, len(paths))
-			for _, p := range paths {
-				hit[strings.ToLower(filepath.Clean(p))] = struct{}{}
-			}
+			seen := make(map[string]bool)
 
-			var changed int
-
-			found, err := manifests(g)
-			errs := errors.Join(err)
-
-			patchedFromBackup := func(orig, cur []byte) bool {
-				var original, current map[string]any
-				if json.Unmarshal(orig, &original) != nil || json.Unmarshal(cur, &current) != nil {
-					return false
-				}
-
-				if _, ok := original["fileSize"]; ok {
-					original["fileSize"] = float64(0)
-				}
-
-				if _, ok := original["md5"]; ok {
-					original["md5"] = EmptyFileMD5
-				}
-
-				original["hash"] = EmptyFileHash
-
-				return reflect.DeepEqual(original, current)
-			}
-
-			for _, path := range found {
-				cur, err := os.ReadFile(path)
+			for dec.More() {
+				t, err := dec.Token()
 				if err != nil {
-					errs = errors.Join(errs, err)
+					return nil, err
+				}
 
+				key, _ := t.(string)
+				if seen[key] {
+					return nil, fmt.Errorf("duplicate field %q", key)
+				}
+
+				seen[key] = true
+
+				var raw json.RawMessage
+				if err := dec.Decode(&raw); err != nil {
+					return nil, err
+				}
+
+				var value string
+
+				switch key {
+				case "fileSize":
+					if len(raw) == 0 || raw[0] < '0' || raw[0] > '9' {
+						return nil, errors.New("invalid fileSize")
+					}
+
+					value = strconv.FormatInt(size, 10)
+				case "md5", "hash":
+					h := sum.hash
+					if key == "md5" {
+						h = sum.md5
+					}
+
+					var old string
+					if json.Unmarshal(raw, &old) != nil || len(old) != len(h) {
+						return nil, fmt.Errorf("invalid %s", key)
+					}
+
+					if _, err := hex.DecodeString(old); err != nil {
+						return nil, err
+					}
+
+					value = strconv.Quote(h)
+				default:
 					continue
 				}
 
-				bakIdx, berr := manifestBackupEntries(storage.ManifestBackup(g, path))
-				if berr != nil && !errors.Is(berr, fs.ErrNotExist) {
-					errs = errors.Join(errs, berr)
+				end := dec.InputOffset()
+				out.Write(line[last : end-int64(len(raw))])
+				out.WriteString(value)
 
-					continue
+				last = end
+			}
+
+			if !seen["fileSize"] || !seen["md5"] && !seen["hash"] {
+				return nil, errors.New("missing fileSize or digest")
+			}
+
+			out.Write(line[last:])
+
+			return out.Bytes(), nil
+		}
+
+		type childRecord struct {
+			size    int64
+			sum     digest
+			tracked bool
+		}
+
+		children := make(map[string]childRecord)
+
+		slices.SortStableFunc(files, func(a, b string) int {
+			return cmp.Compare(strings.Count(b, string(filepath.Separator)), strings.Count(a, string(filepath.Separator)))
+		})
+
+		for _, p := range files {
+			rootInventory := strings.EqualFold(filepath.Dir(p), g.Root)
+
+			syncFile := func() error {
+				childChecks := 0
+
+				if restore {
+					if _, selected := sizes[strings.ToLower(filepath.Clean(p))]; selected {
+						return nil
+					}
+				}
+
+				dst := storage.ManifestBackup(g, p)
+
+				prev, err := os.ReadFile(dst)
+				if err != nil && !errors.Is(err, fs.ErrNotExist) {
+					return err
+				}
+
+				if restore && prev == nil && !rootInventory {
+					return nil
+				}
+
+				data, err := os.ReadFile(p)
+				if err != nil {
+					return err
+				}
+
+				if len(bytes.TrimSpace(bytes.TrimPrefix(data, bom))) == 0 {
+					return errors.New("empty inventory")
+				}
+
+				originals := make(map[string][]byte)
+
+				var keys []string
+
+				for line := range bytes.SplitSeq(bytes.TrimPrefix(prev, bom), []byte("\n")) {
+					line = bytes.TrimSuffix(line, []byte("\r"))
+					if len(bytes.TrimSpace(line)) == 0 {
+						continue
+					}
+
+					var e manifestEntry
+					if json.Unmarshal(line, &e) != nil || keyOf(e) == "" || e.FileSize <= 0 {
+						return fmt.Errorf("invalid backup %s", dst)
+					}
+
+					key := keyOf(e)
+					if _, exists := originals[key]; exists {
+						return fmt.Errorf("duplicate backup key %q", key)
+					}
+
+					keys = append(keys, key)
+					originals[key] = line
 				}
 
 				var out bytes.Buffer
-
-				dirty := false
-
-				for line := range bytes.SplitAfterSeq(cur, []byte("\n")) {
-					var e manifestEntry
-
-					trimmed := bytes.TrimRight(line, "\r\n")
-					if json.Unmarshal(trimmed, &e) != nil || e.RemoteName == "" || e.FileSize != 0 {
-						out.Write(line)
-
-						continue
-					}
-
-					orig := bakIdx[strings.ToLower(e.RemoteName)]
-					if orig == nil || !slices.ContainsFunc(bases, func(base string) bool {
-						return slices.ContainsFunc([]string{e.RemoteName, e.LocalName}, func(name string) bool {
-							_, ok := hit[strings.ToLower(filepath.Join(base, filepath.FromSlash(name)))]
-
-							return name != "" && ok
-						})
-					}) || !patchedFromBackup(orig, trimmed) {
-						out.Write(line)
-
-						continue
-					}
-
-					out.Write(orig)
-					out.Write(line[len(trimmed):])
-
-					dirty = true
+				if bytes.HasPrefix(data, bom) {
+					out.Write(bom)
 				}
 
-				if dirty {
-					result := out.Bytes()
-					if err := writeManifest(path, result); err != nil {
-						errs = errors.Join(errs, err)
-
-						continue
-					}
-
-					cur = result
-					changed++
-				}
-
-				if err := updateBaseHash(g, path, cur); err != nil {
-					errs = errors.Join(errs, err)
-				}
-			}
-
-			return changed, errs
-		}
-
-		changed, err := unstubManifests(g, handled)
-		mutationErr = errors.Join(mutationErr, err)
-
-		_ = caelum.Info(fmt.Sprintf("manifests updated: %d", changed), caelum.String("source", "backend"))
-	case Stub, Delete:
-		if recorded, rerr := stubbedPaths(g); rerr == nil {
-			stubbed = append(stubbed, recorded...)
-		} else {
-			mutationErr = errors.Join(mutationErr, rerr)
-		}
-
-		if len(stubbed) > 0 {
-			type syncResult struct {
-				Manifests      int
-				Entries        int
-				RemovedCount   int
-				RemovedBytes   int64
-				KeptCount      int
-				Revision       string
-				RevisionSource string
-				Backup         string
-			}
-
-			syncManifests := func(g game.Game, stubPaths []string) (syncResult, error) {
 				var (
-					res        syncResult
-					errs       error
-					syncFailed bool
+					touched     []string
+					dirtyBackup bool
 				)
 
-				cleanPersistentArtifacts := func(g game.Game, stubPaths []string) (int, int64, int, error) {
-					persistent := filepath.Join(g.Data, "Persistent")
-					video := filepath.Join(persistent, "VideoAssets")
-					streamingVideo := filepath.Join(g.Data, "StreamingAssets", "VideoAssets")
+				seen := make(map[string]bool)
 
-					var (
-						removed int
-						freed   int64
-						kept    int
-						errs    error
-					)
+				lineNo := 0
+				for line := range bytes.SplitAfterSeq(bytes.TrimPrefix(data, bom), []byte("\n")) {
+					lineNo++
 
-					twins := make(map[string]int64, 512)
-					stubNames := make(map[string]struct{}, len(stubPaths))
-					remove := func(p string, size int64) {
-						if err := os.Remove(p); err != nil {
-							errs = errors.Join(errs, err)
-						} else {
-							removed++
-							freed += size
-						}
+					body := bytes.TrimRight(line, "\r\n")
+					if len(bytes.TrimSpace(body)) == 0 {
+						out.Write(line)
+
+						continue
 					}
 
-					_ = filepath.WalkDir(streamingVideo, func(p string, d fs.DirEntry, err error) error {
-						if err != nil || d.IsDir() {
-							return nil
-						}
+					var entry manifestEntry
+					if json.Unmarshal(body, &entry) != nil || keyOf(entry) == "" {
+						return fmt.Errorf("unsupported inventory format at line %d", lineNo)
+					}
 
-						rel, rerr := filepath.Rel(streamingVideo, p)
-						if rerr == nil {
-							info, ierr := d.Info()
-							if ierr == nil {
-								twins[strings.ToLower(filepath.ToSlash(rel))] = info.Size()
-							}
-						}
+					path, ok := stubPath(p, entry)
+					child, ref := children[strings.ToLower(filepath.ToSlash(filepath.Clean(strings.TrimPrefix(cmp.Or(entry.LocalName, entry.RemoteName), "/"))))]
 
-						return nil
-					})
+					ref = ref && rootInventory && (verifyOnly || child.tracked)
+					if !ok && !ref {
+						out.Write(line)
 
-					for _, p := range stubPaths {
-						for _, root := range []string{streamingVideo, video} {
-							rel, rerr := filepath.Rel(root, p)
-							if rerr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+						continue
+					}
+
+					key := keyOf(entry)
+					if seen[key] {
+						return fmt.Errorf("ambiguous inventory key %q", key)
+					}
+
+					seen[key] = true
+					size := sizes[path]
+					sum := zeros[size]
+
+					if ref {
+						size, sum = child.size, child.sum
+					}
+
+					expected, err := patch(body, size, sum)
+					if err != nil {
+						return fmt.Errorf("line %d: %w", lineNo, err)
+					}
+
+					var check manifestEntry
+					if json.Unmarshal(expected, &check) != nil || check.FileSize != size || check.MD5 != "" && check.MD5 != sum.md5 || check.Hash != "" && check.Hash != sum.hash {
+						return fmt.Errorf("line %d: digest verification failed", lineNo)
+					}
+
+					orig := originals[key]
+
+					consistent := entry.FileSize == size && (entry.MD5 == "" || strings.EqualFold(entry.MD5, sum.md5)) && (entry.Hash == "" || strings.EqualFold(entry.Hash, sum.hash))
+					if consistent {
+						expected = body
+					}
+
+					switch {
+					case ref:
+						if !consistent {
+							if verifyOnly {
+								mutationErr = errors.Join(mutationErr, &PathError{Path: p, Reason: fmt.Sprintf("line %d: child inventory mismatch (%s)", lineNo, key)})
+
+								out.Write(line)
+
 								continue
 							}
 
-							stubNames[strings.ToLower(filepath.ToSlash(rel))] = struct{}{}
-						}
-					}
+							if orig == nil {
+								if entry.FileSize <= 0 {
+									return fmt.Errorf("invalid child inventory size for %s", key)
+								}
 
-					_ = filepath.WalkDir(video, func(p string, d fs.DirEntry, err error) error {
-						if err != nil {
-							if !os.IsNotExist(err) {
-								errs = errors.Join(errs, err)
+								keys = append(keys, key)
+								originals[key] = body
+								dirtyBackup = true
+							} else if restore {
+								var original manifestEntry
+								if json.Unmarshal(orig, &original) == nil && original.FileSize == size && strings.EqualFold(original.MD5, check.MD5) && strings.EqualFold(original.Hash, check.Hash) {
+									originalPatch, err := patch(orig, size, sum)
+									if err == nil && bytes.Equal(originalPatch, expected) {
+										expected = orig
+									}
+								}
+							}
+						}
+
+						childChecks++
+
+						out.Write(expected)
+						out.Write(line[len(body):])
+
+						continue
+					case restore:
+						if orig == nil || bytes.Equal(orig, body) {
+							out.Write(line)
+
+							continue
+						}
+
+						var metadata [2]map[string]any
+
+						for i, record := range [][]byte{orig, body} {
+							decoder := json.NewDecoder(bytes.NewReader(record))
+							decoder.UseNumber()
+
+							if err := decoder.Decode(&metadata[i]); err != nil {
+								return fmt.Errorf("invalid restore record %s: %w", key, err)
 							}
 
-							return nil
+							for _, name := range []string{"fileSize", "md5", "hash"} {
+								delete(metadata[i], name)
+							}
 						}
 
-						if d.IsDir() {
-							return nil
+						if !consistent {
+							out.Write(line)
+
+							continue
 						}
 
-						info, ierr := d.Info()
-						if ierr != nil {
-							errs = errors.Join(errs, ierr)
-
-							return nil
+						if !reflect.DeepEqual(metadata[0], metadata[1]) {
+							return fmt.Errorf("metadata changed for %s", key)
 						}
 
-						rel, rerr := filepath.Rel(video, p)
-						if rerr != nil {
-							return nil
+						expected = orig
+					case !consistent:
+						if entry.FileSize <= 0 {
+							return fmt.Errorf("line %d: invalid original size for %s", lineNo, key)
 						}
 
-						lower := strings.ToLower(filepath.ToSlash(rel))
-						twinSize, hasTwin := twins[lower]
-						_, explicit := stubNames[lower]
+						if verifyOnly {
+							mutationErr = errors.Join(mutationErr, &PathError{Path: p, Reason: fmt.Sprintf("line %d: stub size or digest mismatch (%s)", lineNo, key)})
 
-						if strings.HasSuffix(lower, ".tmp") || (hasTwin && (twinSize == 0 || explicit)) {
-							remove(p, info.Size())
-						} else {
-							kept++
+							out.Write(line)
+
+							continue
 						}
 
-						return nil
-					})
-
-					var dirs []string
-
-					_ = filepath.WalkDir(video, func(p string, d fs.DirEntry, err error) error {
-						if err == nil && d.IsDir() {
-							dirs = append(dirs, p)
+						if orig == nil {
+							keys = append(keys, key)
 						}
 
-						return nil
-					})
+						if !bytes.Equal(orig, body) {
+							if orig != nil && (strings.EqualFold(entry.Hash, sum.hash) || strings.EqualFold(entry.MD5, sum.md5)) {
+								fixed, err := patch(orig, size, sum)
+								if err != nil || !bytes.Equal(fixed, expected) {
+									return fmt.Errorf("conflicting backup for %s", key)
+								}
 
-					slices.SortFunc(dirs, func(a, b string) int {
-						return strings.Count(b, string(os.PathSeparator)) - strings.Count(a, string(os.PathSeparator))
-					})
+								break
+							}
 
-					for _, dir := range dirs {
-						_ = os.Remove(dir)
+							originals[key] = body
+							dirtyBackup = true
+						}
+					case orig == nil:
+						stats.Problems = append(stats.Problems, fmt.Sprintf("%s:%d missing original record (%s)", p, lineNo, key))
 					}
 
-					_ = filepath.WalkDir(persistent, func(p string, d fs.DirEntry, err error) error {
-						if err != nil || d.IsDir() {
-							return nil
-						}
+					touched = append(touched, path)
 
-						lower := strings.ToLower(d.Name())
-						if !strings.Contains(lower, "versions_remote") {
-							return nil
-						}
-
-						info, ierr := d.Info()
-						if ierr != nil {
-							return nil
-						}
-
-						remove(p, info.Size())
-
-						return nil
-					})
-
-					return removed, freed, kept, errs
+					out.Write(expected)
+					out.Write(line[len(body):])
 				}
 
-				removed, bytesFreed, kept, cerr := cleanPersistentArtifacts(g, stubPaths)
-				res.RemovedCount, res.RemovedBytes, res.KeptCount = removed, bytesFreed, kept
+				stats.Parsed++
 
-				if cerr != nil {
-					errs = errors.Join(errs, cerr)
-				}
-
-				collectStubIndex := func(g game.Game, paths []string) map[string]struct{} {
-					idx := make(map[string]struct{}, 1024)
-					add := func(p string) {
-						idx[strings.ToLower(filepath.ToSlash(filepath.Clean(p)))] = struct{}{}
-					}
-
-					for _, p := range paths {
-						add(p)
-					}
-
-					roots := []string{
-						filepath.Join(g.Data, "StreamingAssets", "VideoAssets", "StandaloneWindows64"),
-						filepath.Join(g.Data, "Persistent", "VideoAssets", "StandaloneWindows64"),
-						filepath.Join(g.Data, "StreamingAssets", "AudioAssets", "BeyondUGC"),
-						filepath.Join(g.Data, "Persistent", "AudioAssets", "BeyondUGC"),
-						filepath.Join(g.Data, "StreamingAssets", "AudioAssets", "MusicGame"),
-					}
-
-					for _, root := range roots {
-						_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-							if err != nil || d.IsDir() {
-								return nil
-							}
-
-							info, err := d.Info()
-							if err == nil && info.Size() == 0 {
-								add(p)
-							}
-
-							return nil
-						})
-					}
-
-					return idx
-				}
-
-				idx := collectStubIndex(g, stubPaths)
-
-				found, merr := manifests(g)
-
-				errs = errors.Join(errs, merr)
-				syncFailed = merr != nil
-
-				backupManifestFile := func(g game.Game, path string, data []byte) error {
-					dst := storage.ManifestBackup(g, path)
-
-					prev, err := os.ReadFile(dst)
-					if err != nil {
-						if !errors.Is(err, fs.ErrNotExist) {
-							return err
-						}
-
-						prev = nil
-					}
-
-					positions := make(map[string]int)
-
-					var originals [][]byte
-
-					for _, source := range [][]byte{prev, data} {
-						forEachBackupEntry(source, func(key string, line []byte) {
-							if index, ok := positions[key]; ok {
-								originals[index] = line
-							} else {
-								positions[key] = len(originals)
-								originals = append(originals, line)
-							}
-						})
-					}
-
-					if len(originals) == 0 {
-						return nil
-					}
-
-					payload := append(bytes.Join(originals, []byte("\n")), '\n')
-					if bytes.Equal(prev, payload) {
-						return nil
+				if dirtyBackup && !verifyOnly {
+					var payload bytes.Buffer
+					for _, key := range keys {
+						payload.Write(originals[key])
+						payload.WriteByte('\n')
 					}
 
 					if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 						return err
 					}
 
-					return os.WriteFile(dst, payload, 0o600)
-				}
-
-				var (
-					manifestMD5Re  = regexp.MustCompile(`("md5"\s*:\s*")[0-9a-fA-F]{32}(")`)
-					manifestHashRe = regexp.MustCompile(`("hash"\s*:\s*")[0-9a-fA-F]{16}(")`)
-					manifestSizeRe = regexp.MustCompile(`("fileSize"\s*:\s*)\d+`)
-					infoLineRe     = regexp.MustCompile(`([A-Za-z]+Win[0-9.]+)_\d+_(\d+)_(\d+)_(\d+)_(\d+)`)
-				)
-
-				rewritePersistManifest := func(data []byte, idx map[string]struct{}) ([]byte, int) {
-					var out bytes.Buffer
-
-					entries := 0
-
-					matchesStub := func(idx map[string]struct{}, remoteName string) bool {
-						name := strings.ToLower(strings.TrimPrefix(strings.ReplaceAll(remoteName, "\\", "/"), "/"))
-						if name == "" {
-							return false
-						}
-
-						suffix := "/" + name
-						for exact := range idx {
-							if strings.HasSuffix(exact, suffix) {
-								return true
-							}
-						}
-
-						base := path.Base(name)
-
-						parts := strings.Split(name, "/")
-
-						tail := ""
-						if len(parts) >= 2 {
-							tail = parts[len(parts)-2] + "/" + parts[len(parts)-1]
-						}
-
-						hits := 0
-
-						for exact := range idx {
-							eParts := strings.Split(exact, "/")
-							if eParts[len(eParts)-1] != base {
-								continue
-							}
-
-							if tail != "" && (len(eParts) < 2 || eParts[len(eParts)-2]+"/"+eParts[len(eParts)-1] != tail) {
-								continue
-							}
-
-							hits++
-						}
-
-						return hits == 1
-					}
-
-					for line := range bytes.SplitAfterSeq(data, []byte("\n")) {
-						if len(line) == 0 {
-							continue
-						}
-
-						var entry struct {
-							RemoteName string `json:"remoteName"`
-						}
-
-						trimmed := bytes.TrimSpace(line)
-						if len(trimmed) > 0 && json.Unmarshal(trimmed, &entry) == nil && entry.RemoteName != "" && matchesStub(idx, entry.RemoteName) {
-							before := line
-							line = manifestSizeRe.ReplaceAll(line, []byte(`${1}0`))
-							line = manifestMD5Re.ReplaceAll(line, []byte(`${1}`+EmptyFileMD5+`${2}`))
-							line = manifestHashRe.ReplaceAll(line, []byte(`${1}`+EmptyFileHash+`${2}`))
-
-							if !bytes.Contains(line, []byte(`"hash"`)) {
-								body := bytes.TrimRight(line, " \t\r\n")
-
-								ending := line[len(body):]
-								if len(body) > 0 && body[len(body)-1] == '}' {
-									body = append(body[:len(body)-1:len(body)-1], []byte(`, "hash": "`+EmptyFileHash+`"}`)...)
-									line = slices.Concat(body, ending)
-								}
-							}
-
-							if !bytes.Equal(before, line) {
-								entries++
-							}
-						}
-
-						out.Write(line)
-					}
-
-					if entries == 0 {
-						return data, 0
-					}
-
-					return out.Bytes(), entries
-				}
-
-				for _, p := range found {
-					data, rerr := os.ReadFile(p)
-					if rerr != nil {
-						errs = errors.Join(errs, rerr)
-						syncFailed = true
-
-						continue
-					}
-
-					out, entries := rewritePersistManifest(data, idx)
-					if entries == 0 {
-						continue
-					}
-
-					if berr := backupManifestFile(g, p, data); berr != nil {
-						errs = errors.Join(errs, berr)
-						syncFailed = true
-
-						continue
-					}
-
-					if werr := writeManifest(p, out); werr != nil {
-						errs = errors.Join(errs, werr)
-						syncFailed = true
-
-						continue
-					}
-
-					res.Manifests++
-					res.Entries += entries
-
-					if err := updateBaseHash(g, p, out); err != nil {
-						errs = errors.Join(errs, err)
-						syncFailed = true
+					if err := writeManifest(dst, payload.Bytes()); err != nil {
+						return err
 					}
 				}
 
-				if syncFailed {
-					return res, errs
-				}
-
-				if res.Manifests > 0 {
-					res.Backup = storage.VersionBackup(g)
-				}
-
-				newestRevision := func(g game.Game) (string, string) {
-					revisionFromInfo := func(g game.Game) string {
-						home, err := os.UserHomeDir()
-						if err != nil {
-							return ""
-						}
-
-						name := "原神"
-						if strings.HasPrefix(strings.ToLower(g.Biz), "hk4e_global") {
-							name = "Genshin Impact"
-						}
-
-						data, err := os.ReadFile(filepath.Join(home, "AppData", "LocalLow", "miHoYo", name, "info.txt"))
-						if err != nil {
-							return ""
-						}
-
-						line, _, _ := strings.Cut(string(data), "\n")
-						if m := infoLineRe.FindStringSubmatch(line); m != nil {
-							return m[2]
-						}
-
-						return ""
-					}
-
-					value, source := revisionFromInfo(g), "info.txt"
-
-					best, err := strconv.ParseInt(value, 10, 64)
+				if !verifyOnly && !bytes.Equal(data, out.Bytes()) {
+					current, err := os.ReadFile(p)
 					if err != nil {
-						value, source = "", ""
+						return err
 					}
 
-					if data, err := os.ReadFile(filepath.Join(g.Data, "Persistent", "res_revision")); err == nil {
-						revision := strings.TrimSpace(string(data))
-						if n, err := strconv.ParseInt(revision, 10, 64); err == nil && (value == "" || n > best) {
-							return revision, "res_revision"
-						}
+					if !bytes.Equal(current, data) {
+						return errors.New("inventory changed during operation")
 					}
 
-					return value, source
+					if err := writeManifest(p, out.Bytes()); err != nil {
+						return err
+					}
+
+					stats.Changed++
 				}
 
-				rev, source := newestRevision(g)
-				if rev != "" {
-					for _, name := range []string{"res_revision", "res_revision_eternal"} {
-						p := filepath.Join(g.Data, "Persistent", name)
-						if werr := writeManifest(p, []byte(rev)); werr != nil {
-							errs = errors.Join(errs, werr)
-						}
-					}
-
-					res.Revision, res.RevisionSource = rev, source
+				if !rootInventory {
+					sum := md5.Sum(out.Bytes()) // #nosec G401 -- Game inventory format.
+					children[strings.ToLower(storage.GameRelative(g, p))] = childRecord{int64(out.Len()), digest{hex.EncodeToString(sum[:]), fmt.Sprintf("%016x", xxhash.Sum64(out.Bytes()))}, len(touched) > 0 || prev != nil}
 				}
 
-				return res, errs
+				if (verifyOnly || len(touched) > 0 || prev != nil) && strings.EqualFold(p, filepath.Join(g.Data, "StreamingAssets", "res_versions_streaming")) {
+					hash := []byte(children[strings.ToLower(storage.GameRelative(g, p))].sum.md5)
+					dest := filepath.Join(persistent, "base_res_version_hash")
+
+					actual, err := os.ReadFile(dest) // #nosec G304 -- Fixed local resource digest.
+					if err != nil && !errors.Is(err, fs.ErrNotExist) {
+						return err
+					}
+
+					if !bytes.EqualFold(bytes.TrimSpace(actual), hash) {
+						if verifyOnly {
+							return errors.New("base_res_version_hash missing or inconsistent")
+						}
+
+						if err := os.MkdirAll(persistent, 0o750); err != nil {
+							return err
+						}
+
+						if err := writeManifest(dest, hash); err != nil {
+							return err
+						}
+					}
+				}
+
+				for _, path := range touched {
+					matched[path] = true
+				}
+
+				stats.Verified += len(touched) + childChecks
+
+				return nil
+			}
+			if err := syncFile(); err != nil {
+				stats.PermissionDenied = stats.PermissionDenied || errors.Is(err, fs.ErrPermission)
+				inventoryErr = errors.Join(inventoryErr, &PathError{Path: p, Reason: err.Error()})
+			}
+		}
+
+		mutationErr = errors.Join(mutationErr, inventoryErr)
+		stats.Matched = len(matched)
+
+		if !restore {
+			for _, path := range slices.Sorted(maps.Keys(sizes)) {
+				if !matched[path] {
+					stats.Problems = append(stats.Problems, path)
+				}
 			}
 
-			sync, err := syncManifests(g, stubbed)
-			mutationErr = errors.Join(mutationErr, err)
-			freed += sync.RemovedBytes
-
-			_ = caelum.Info(fmt.Sprintf("persist manifests synchronized: manifests=%d entries=%d removed=%d files/%d bytes kept=%d revision=%s(%s) (backup: %s)",
-				sync.Manifests, sync.Entries, sync.RemovedCount, sync.RemovedBytes, sync.KeptCount, sync.Revision, sync.RevisionSource, sync.Backup), caelum.String("source", "backend"))
+			break
 		}
+
+		if inventoryErr != nil {
+			failed := []error{mutationErr}
+			for _, p := range handled {
+				failed = append(failed, &PathError{Path: p, Reason: "still locked because inventory restoration failed"})
+			}
+
+			mutationErr = errors.Join(failed...)
+
+			break
+		}
+
+		for _, p := range handled {
+			err := unstubFile(p)
+			if err == nil {
+				var f *os.File
+
+				f, err = os.OpenFile(p, os.O_WRONLY, 0) // #nosec G304 -- Verify write access to the selected stub.
+				if err == nil {
+					err = f.Close()
+				}
+
+				if err != nil {
+					err = errors.Join(err, (utils.ACL{}).SetReadOnly(p))
+				}
+			}
+
+			if err != nil {
+				mutationErr = errors.Join(mutationErr, &PathError{Path: p, Reason: err.Error()})
+
+				continue
+			}
+
+			done++
+			notify(true, done, filesTotal, freed, bytesTotal)
+		}
+
 	case Dry, Stubs, Linked, Duplicates, Hardlinks, Folders, Compressible, Compressed, Dedupe, Detach:
 	}
 

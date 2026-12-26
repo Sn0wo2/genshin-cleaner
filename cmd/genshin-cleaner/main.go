@@ -110,7 +110,8 @@ func main() {
 			Genshins      []game.Game `json:"genshins,omitempty"`
 			Genshin       *game.Game  `json:"genshin,omitempty"`
 			*totals
-			Rules []cleaner.Rule `json:"rules,omitempty"`
+			Manifests *cleaner.ManifestReport `json:"manifests,omitempty"`
+			Rules     []cleaner.Rule          `json:"rules,omitempty"`
 			*mutationData
 			Failed *[]failure `json:"failed,omitempty"`
 			failed error
@@ -197,6 +198,16 @@ func main() {
 					data.DoneItems, data.TotalItems, formatBytes(data.FreedBytes), formatBytes(data.TotalBytes))
 			}
 
+			if m := data.Manifests; m != nil {
+				_, _ = fmt.Fprintf(&b, "\n  inventories: %d/%d parsed, %d updated, %d entries verified, %d/%d stubs matched", m.Parsed, m.Found, m.Changed, m.Verified, m.Matched, m.Stubs)
+				for _, revision := range m.Revisions {
+					b.WriteString("\n  " + revision)
+				}
+
+				for _, issue := range m.Problems {
+					b.WriteString("\n  warning: " + issue)
+				}
+			}
 			if data.failed != nil {
 				lines := strings.Split(data.failed.Error(), "\n")
 				if len(lines) > 3 {
@@ -602,6 +613,7 @@ func main() {
 				data.failed = failed
 			}
 
+			data.Manifests = report.Manifests
 			data.totals = &totals{report.TotalItems, report.TotalBytes}
 
 			data.Stage = stage
@@ -644,7 +656,8 @@ func main() {
 		{actionUpdate, "Check for a newer release", "check-update", "already up to date"},
 		{actionList, "List detected Genshin installations", "list", "listed detected genshin installs"},
 		{cleaner.Dry, "Preview files that would be cleaned", "dry-run", "dry run: files that would be cleaned"},
-		{cleaner.Stubs, "List zero-byte cleanup targets", "stub-scan", "stub scan: 0-byte cleanup targets"},
+		{cleaner.Verify, "Check local resource inventories without writing", "verify", "inventory verification finished"},
+		{cleaner.Stubs, "List locked sparse and legacy stubs", "stub-scan", "stub scan: locked sparse and legacy stubs"},
 		{cleaner.Duplicates, "List duplicate resource files", "duplicates", "duplicates finished"},
 		{cleaner.Dedupe, "Replace identical copies with hard links", "dedupe", "dedupe finished"},
 		{cleaner.Hardlinks, "List shared resource files", "hardlinks", "hardlinks finished"},
@@ -657,8 +670,8 @@ func main() {
 		{cleaner.Decompress, "Remove WOF compression", "decompress", "decompress finished"},
 		{cleaner.Linked, "List files linked to the resource library", "link-scan", "link scan: files symbolic-linked to the resource library"},
 		{cleaner.Delete, "Delete selected cleanup targets", "delete", "deletion finished"},
-		{cleaner.Stub, "Truncate selected files to zero bytes", "stub", "stubbing finished"},
-		{cleaner.Unstub, "Unlock selected zero-byte files", "unstub", "unlocking finished"},
+		{cleaner.Stub, "Replace selected contents with read-only sparse stubs", "stub", "stubbing finished"},
+		{cleaner.Unstub, "Unlock selected stubs", "unstub", "unlocking finished"},
 		{cleaner.Link, "Move selected files into a resource library and link them back", "link", "linking finished"},
 		{cleaner.Unlink, "Restore selected linked files as independent copies", "unlink", "unlinking finished"},
 	} {

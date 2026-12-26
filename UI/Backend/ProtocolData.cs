@@ -83,7 +83,23 @@ public static class ProtocolData
 
     public sealed record Failure(string? Path, string Reason);
 
-    public sealed record DeleteOutcome(long DoneItems, long FreedBytes, Failure[] Failed);
+    public sealed record ManifestReport(int Found, int Parsed, int Changed, int Verified, int Stubs, int Matched, string[]? Problems, string[]? Revisions, bool PermissionDenied)
+    {
+        public override string ToString()
+        {
+            var text = L.Format("manifest.report", Parsed, Found, Changed, Verified, Matched, Stubs);
+            if (Found == 0) text += "\n" + L.Text("manifest.none");
+            if (Revisions is { Length: > 0 }) text += "\n\n" + string.Join("\n", Revisions);
+            if (Problems is { Length: > 0 })
+                text += "\n\n" + L.Format("manifest.warnings", Problems.Length) + "\n" + string.Join("\n", Problems.Take(25));
+            return text;
+        }
+    }
+
+    public sealed record DeleteOutcome(long DoneItems, long FreedBytes, Failure[] Failed)
+    {
+        public ManifestReport? Manifests { get; init; }
+    }
 }
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
