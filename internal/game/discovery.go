@@ -166,7 +166,17 @@ func Discover(root string, warn func(error)) ([]Game, error) {
 	}
 
 	addInstall := func(path string) {
+		path = filepath.Clean(path)
 		g, err := inspect(path)
+		if err != nil && filepath.IsAbs(path) {
+			switch strings.ToLower(filepath.Base(path)) {
+			case "hk4e_cn":
+				g, err = inspectData(filepath.Dir(path), "YuanShen_Data")
+			case "hk4e_global":
+				g, err = inspectData(filepath.Dir(path), "GenshinImpact_Data")
+			}
+		}
+
 		if err != nil {
 			warnFailure(err)
 

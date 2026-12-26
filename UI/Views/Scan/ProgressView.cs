@@ -35,6 +35,7 @@ public sealed partial class MainPage
         if (fraction != null && p != null)
             message += $"\n{p.FilesDone}/{p.FilesTotal} · {DisplayFormat.Bytes(p.BytesDone)}/{DisplayFormat.Bytes(p.BytesTotal)}";
         return VStack(8, fraction == null ? ProgressIndeterminate() : Progress(Math.Clamp(fraction.Value, 0, 1) * 100),
-            TextBlock(message).Center()).Width(420).Center();
+            TextBlock(message).Center(),
+            _autoScan != null ? Button(L.Text("install.browse"), () => _autoScan?.Cancel()).Center() : Empty()).Width(420).Center();
     }
 }

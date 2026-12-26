@@ -17,6 +17,7 @@ public sealed partial class MainPage : Component
     private Action<int>? _invalidate;
     private int _revision;
     private bool _noResults;
+    private CancellationTokenSource? _autoScan;
 
     private Window _window = null!;
 
@@ -154,6 +155,8 @@ public sealed partial class MainPage : Component
             }
 
             _ = Task.Run(() => Diagnostics.Log("scan"));
+            using var autoScan = browse ? null : new CancellationTokenSource();
+            _autoScan = autoScan;
             SetBusy("scan.progress");
             if (!browse)
             {
@@ -166,7 +169,13 @@ public sealed partial class MainPage : Component
                 var folder = browse ? await PickFolderAsync() : null;
                 if (browse && folder is null) return;
 
-                var result = await _backend.List(folder?.Path, NewUiProgress());
+                var result = await _backend.List(folder?.Path, NewUiProgress(), _autoScan?.Token ?? default);
+                _autoScan = null;
+                if (!browse && autoScan?.IsCancellationRequested == true)
+                {
+                    browse = true;
+                    continue;
+                }
                 if (!result.Succeeded)
                 {
                     await ShowInfo(L.Text("scan.failedTitle"), result.Msg);
@@ -203,6 +212,7 @@ public sealed partial class MainPage : Component
         }
         finally
         {
+            _autoScan = null;
             if (_state.Busy) SetBusy(null);
         }
 
