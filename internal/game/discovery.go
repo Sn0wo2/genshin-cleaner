@@ -7,8 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
+	"unicode"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -17,89 +17,95 @@ import (
 )
 
 func Discover(root string, warn func(error)) ([]Game, error) {
-	dedupe := func(games []Game) []Game {
-		seen := map[string]struct{}{}
+	var (
+		games    []Game
+		failures []error
+	)
 
-		return slices.DeleteFunc(games, func(g Game) bool {
-			key := strings.ToLower(g.Root)
-			if _, ok := seen[key]; ok {
-				return true
-			}
+	installed := make(map[string]bool)
+	dataBiz := func(name string) string {
+		switch {
+		case strings.EqualFold(name, "YuanShen_Data"):
+			return "hk4e_cn"
+		case strings.EqualFold(name, "GenshinImpact_Data"):
+			return "hk4e_global"
+		}
 
-			seen[key] = struct{}{}
-
-			return false
-		})
+		return ""
 	}
 
-	inspectData := func(root, dataName string) (Game, error) {
-		absolute, err := filepath.Abs(root)
+	addData := func(absolute, dataName, biz string) error {
+		g := Game{Root: absolute, Data: filepath.Join(absolute, dataName), Biz: biz, Ver: "%UNKNOWN%"}
+
+		info, err := os.Lstat(filepath.Join(g.Data, "StreamingAssets"))
 		if err != nil {
-			return Game{}, err
+			return fmt.Errorf("%s: no StreamingAssets: %w", g.Data, err)
 		}
 
-		g := Game{Root: absolute, Data: filepath.Join(absolute, dataName), Ver: "%UNKNOWN%"}
-
-		switch {
-		case strings.EqualFold(dataName, "YuanShen_Data"):
-			g.Biz = "hk4e_cn"
-		case strings.EqualFold(dataName, "GenshinImpact_Data"):
-			g.Biz = "hk4e_global"
-		default:
-			return Game{}, fmt.Errorf("%s: not found Genshin", absolute)
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%s: no StreamingAssets", g.Data)
 		}
 
-		if info, err := os.Lstat(filepath.Join(g.Data, "StreamingAssets")); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return Game{}, fmt.Errorf("%s: no StreamingAssets: %w", g.Data, err)
+		key := strings.ToLower(absolute)
+		if installed[key] {
+			return nil
 		}
-
-		config := make(map[string]string)
 
 		if cfg, err := ini.Load(filepath.Join(absolute, "config.ini")); err == nil {
+			var configuredBiz, ver string
+
 			for _, section := range cfg.Sections() {
-				for _, key := range section.Keys() {
-					config[key.Name()] = strings.Trim(strings.TrimSpace(key.String()), `"`)
+				for _, k := range section.Keys() {
+					switch k.Name() {
+					case "game_biz":
+						configuredBiz = strings.Trim(strings.TrimSpace(k.String()), `"`)
+					case "game_version":
+						ver = strings.Trim(strings.TrimSpace(k.String()), `"`)
+					}
 				}
+			}
+
+			if strings.HasPrefix(configuredBiz, "hk4e") &&
+				strings.HasPrefix(configuredBiz, "hk4e_global") == (biz == "hk4e_global") {
+				g.Biz = configuredBiz
+			}
+
+			if ver != "" && ver != "." && ver != ".." &&
+				!strings.ContainsFunc(ver, func(r rune) bool {
+					return (r < '0' || r > '9') && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && r != '.' && r != '_' && r != '-'
+				}) {
+				g.Ver = ver
 			}
 		}
 
-		if biz := config["game_biz"]; strings.HasPrefix(biz, "hk4e") &&
-			strings.HasPrefix(biz, "hk4e_global") == (g.Biz == "hk4e_global") {
-			g.Biz = biz
-		}
+		installed[key] = true
 
-		if ver := config["game_version"]; ver != "" && ver != "." && ver != ".." &&
-			!strings.ContainsFunc(ver, func(r rune) bool {
-				return (r < '0' || r > '9') && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && r != '.' && r != '_' && r != '-'
-			}) {
-			g.Ver = ver
-		}
+		games = append(games, g)
 
-		return g, nil
+		return nil
 	}
 
-	discoverUnder := func(root string) ([]Game, error) {
-		var (
-			games []Game
-			errs  error
-		)
-
-		root = filepath.Clean(root)
+	discoverUnder := func(root string) error {
+		var errs []error
 
 		_ = fs.WalkDir(os.DirFS(root), ".", func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
-				errs = errors.Join(errs, err)
+				errs = append(errs, err)
 
 				return nil
 			}
 
-			if strings.EqualFold(d.Name(), "YuanShen_Data") || strings.EqualFold(d.Name(), "GenshinImpact_Data") {
-				if g, err := inspectData(filepath.Join(root, filepath.Dir(path)), d.Name()); err == nil {
-					games = append(games, g)
+			if d.Type().IsRegular() {
+				return nil
+			}
+
+			if biz := dataBiz(d.Name()); biz != "" {
+				if absolute, err := filepath.Abs(filepath.Join(root, filepath.Dir(path))); err == nil {
+					_ = addData(absolute, d.Name(), biz)
 				}
 
 				if d.IsDir() {
-					return filepath.SkipDir
+					return fs.SkipDir
 				}
 
 				return nil
@@ -114,76 +120,77 @@ func Discover(root string, warn func(error)) ([]Game, error) {
 				"$sysreset", "msocache", "perflogs", "temp", "intel", "amd", "nvidia",
 				"scoop", "chocolatey", "windowsapps", "programdata", "msvc", "msvcshared",
 				"node_modules", ".git", "venv", ".venv", "target":
-				return filepath.SkipDir
+				return fs.SkipDir
 			}
 
 			if strings.Count(path, "/") >= 20 {
-				return filepath.SkipDir
+				return fs.SkipDir
 			}
 
 			return nil
 		})
 
-		return games, errs
+		return errors.Join(errs...)
 	}
 
 	if root != "" {
-		games, err := discoverUnder(root)
+		err := discoverUnder(filepath.Clean(root))
 
-		return dedupe(games), err
+		return games, err
 	}
 
-	var (
-		games  []Game
-		failed error
-	)
-
 	warnFailure := func(err error) {
-		failed = errors.Join(failed, err)
+		failures = append(failures, err)
 		if warn != nil {
 			warn(err)
 		}
 	}
 
-	inspect := func(root string) (Game, error) {
-		absolute, err := filepath.Abs(root)
-		if err != nil {
-			return Game{}, err
-		}
-
-		entries, err := os.ReadDir(absolute)
-		if err != nil {
-			return Game{}, err
-		}
-
-		for _, entry := range entries {
-			if g, err := inspectData(absolute, entry.Name()); err == nil {
-				return g, nil
-			}
-		}
-
-		return Game{}, fmt.Errorf("%s: not found Genshin", absolute)
-	}
-
 	addInstall := func(path string) {
 		path = filepath.Clean(path)
-		g, err := inspect(path)
-		if err != nil && filepath.IsAbs(path) {
-			switch strings.ToLower(filepath.Base(path)) {
-			case "hk4e_cn":
-				g, err = inspectData(filepath.Dir(path), "YuanShen_Data")
-			case "hk4e_global":
-				g, err = inspectData(filepath.Dir(path), "GenshinImpact_Data")
+
+		absolute, err := filepath.Abs(path)
+		if err == nil {
+			if installed[strings.ToLower(absolute)] {
+				return
 			}
+
+			var entries []os.DirEntry
+
+			entries, err = os.ReadDir(absolute)
+			if err == nil {
+				for _, entry := range entries {
+					if biz := dataBiz(entry.Name()); biz != "" && addData(absolute, entry.Name(), biz) == nil {
+						return
+					}
+				}
+			}
+		}
+
+		var dataName string
+
+		biz := strings.ToLower(filepath.Base(path))
+		if filepath.IsAbs(path) {
+			switch biz {
+			case "hk4e_cn":
+				dataName = "YuanShen_Data"
+			case "hk4e_global":
+				dataName = "GenshinImpact_Data"
+			}
+		}
+
+		if dataName != "" {
+			absolute, err = filepath.Abs(filepath.Dir(path))
+			if err == nil {
+				err = addData(absolute, dataName, biz)
+			}
+		} else if err == nil {
+			err = fmt.Errorf("%s: not found Genshin", absolute)
 		}
 
 		if err != nil {
 			warnFailure(err)
-
-			return
 		}
-
-		games = append(games, g)
 	}
 
 	for _, subkey := range [...]string{
@@ -208,7 +215,7 @@ func Discover(root string, warn func(error)) ([]Game, error) {
 
 	if len(games) == 0 {
 		if home, err := os.UserHomeDir(); err != nil {
-			failed = errors.Join(failed, err)
+			failures = append(failures, err)
 		} else {
 			miHoYoDir := filepath.Join(home, "AppData", "LocalLow", "miHoYo")
 			seen := map[string]struct{}{}
@@ -235,8 +242,15 @@ func Discover(root string, warn func(error)) ([]Game, error) {
 					continue
 				}
 
-				for _, match := range logPathRe.FindAll(data, -1) {
-					root := filepath.Dir(strings.TrimRight(string(match), `\/`))
+				for {
+					match := logPathRe.FindIndex(data)
+					if match == nil {
+						break
+					}
+
+					root := filepath.Dir(string(data[match[0] : match[1]-1]))
+					data = data[match[1]:]
+
 					if _, ok := seen[root]; ok {
 						continue
 					}
@@ -250,28 +264,30 @@ func Discover(root string, warn func(error)) ([]Game, error) {
 	}
 
 	if len(games) == 0 {
+		drives, err := windows.GetLogicalDrives()
 		for letter := 'A'; letter <= 'Z'; letter++ {
+			if err == nil && drives&(1<<(letter-'A')) == 0 {
+				continue
+			}
+
 			root := fmt.Sprintf("%c:\\", letter)
 			if _, err := os.Stat(root); err != nil {
 				if errors.Is(err, fs.ErrNotExist) {
 					continue
 				}
 
-				failed = errors.Join(failed, err)
+				failures = append(failures, err)
 
 				continue
 			}
 
-			found, err := discoverUnder(root)
-			if err != nil {
+			if err := discoverUnder(root); err != nil {
 				warnFailure(err)
 			}
-
-			games = append(games, found...)
 		}
 	}
 
-	return dedupe(games), failed
+	return games, errors.Join(failures...)
 }
 
 type Game struct {
@@ -295,10 +311,16 @@ func Running() (bool, error) {
 	}
 
 	for {
-		name := strings.ReplaceAll(strings.ToLower(windows.UTF16ToString(entry.ExeFile[:])), " ", "")
+		name := strings.Map(func(r rune) rune {
+			if r == ' ' {
+				return -1
+			}
 
-		base := strings.TrimSuffix(name, ".exe")
-		if base == "yuanshen" || base == "genshinimpact" {
+			return unicode.ToLower(r)
+		}, windows.UTF16ToString(entry.ExeFile[:]))
+
+		switch name {
+		case "yuanshen", "yuanshen.exe", "genshinimpact", "genshinimpact.exe":
 			return true, nil
 		}
 

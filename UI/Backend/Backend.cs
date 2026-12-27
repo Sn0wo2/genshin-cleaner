@@ -20,39 +20,27 @@ public sealed class Backend(string exePath)
 {
     private const int ErrorCancelled = 1223;
 
-    internal async Task<ReleaseUpdate?> CheckUpdate()
+    internal async Task<ReleaseUpdate?> CheckUpdate(CancellationToken ct)
     {
-        var result = await Run("check-update", null, null, null, null, default);
+        var result = await Run("check-update", null, null, ct);
         return result.Ok ? ProtocolData.From(result.Data, null, ProtocolJson.Default.ReleaseUpdate) : null;
     }
 
-    public Task<Result> List(string? root = null, IProgress<Progress>? progress = null, CancellationToken ct = default)
-    {
-        return Run("list", root, null, null, progress, ct);
-    }
+    public Task<Result> List(string? root = null, IProgress<Progress>? progress = null, CancellationToken ct = default) =>
+        Run("list", root, progress, ct);
 
-    public Task<Result> DryRun(string? root, IProgress<Progress>? progress = null, CancellationToken ct = default)
-    {
-        return Preview("dry", root, progress, ct);
-    }
-
-    internal Task<Result> Preview(string command, string? root, IProgress<Progress>? progress,
-        CancellationToken ct = default)
-    {
-        return Run(command, root, null, null, progress, ct);
-    }
+    public Task<Result> DryRun(string? root, IProgress<Progress>? progress = null, CancellationToken ct = default) =>
+        Run("dry", root, progress, ct);
 
     public Task<Result> Act(string action, string root, IEnumerable<string> files, string? linkDir = null,
-        IProgress<Progress>? progress = null, CancellationToken ct = default)
-    {
-        return Run(action, root, new SelectionDto(files.ToArray()), linkDir, progress, ct);
-    }
+        IProgress<Progress>? progress = null, CancellationToken ct = default) =>
+        Run(action, root, progress, ct, new SelectionDto(files.ToArray()), linkDir);
 
     public async Task<Result?> ElevatedAct(string action, string root, IEnumerable<string> files, string? linkDir = null)
     {
         try
         {
-            return await Run(action, root, new SelectionDto(files.ToArray()), linkDir, null, default, elevated: true);
+            return await Run(action, root, null, default, new SelectionDto(files.ToArray()), linkDir, elevated: true);
         }
         catch (Win32Exception ex) when (ex.NativeErrorCode == ErrorCancelled)
         {
@@ -60,8 +48,8 @@ public sealed class Backend(string exePath)
         }
     }
 
-    private async Task<Result> Run(string action, string? root, SelectionDto? selection, string? linkDir,
-        IProgress<Progress>? progress, CancellationToken ct, bool elevated = false)
+    internal async Task<Result> Run(string action, string? root, IProgress<Progress>? progress,
+        CancellationToken ct, SelectionDto? selection = null, string? linkDir = null, bool elevated = false)
     {
         DirectoryInfo? temp = null;
 
@@ -75,7 +63,8 @@ public sealed class Backend(string exePath)
                 temp = Directory.CreateTempSubdirectory("genshin-cleaner-");
                 var selectionPath = Path.Combine(temp.FullName, "selection.json");
                 await using (var stream = File.Create(selectionPath))
-                    await JsonSerializer.SerializeAsync(stream, selection, ProtocolJson.Default.SelectionDto, ct);
+                    await JsonSerializer.SerializeAsync(stream, selection, ProtocolJson.Default.SelectionDto, ct)
+                        .ConfigureAwait(false);
                 args.AddRange((string[])["--selection-file", selectionPath]);
             }
 
@@ -93,10 +82,10 @@ public sealed class Backend(string exePath)
 
                 using var process = Process.Start(start);
                 if (process is null) return new Result(500, "failed to start elevated backend", default);
-                await process.WaitForExitAsync();
+                await process.WaitForExitAsync().ConfigureAwait(false);
 
                 var exists = File.Exists(output);
-                if (exists && ProtocolData.ParseResult(await File.ReadAllTextAsync(output)) is { } parsed)
+                if (exists && ProtocolData.ParseResult(await File.ReadAllBytesAsync(output).ConfigureAwait(false)) is { } parsed)
                     return parsed;
 
                 return new Result(500, $"elevated backend {action} failed: exit code {process.ExitCode}, " +
@@ -105,10 +94,10 @@ public sealed class Backend(string exePath)
 
             const int stderrLimit = 40;
             var stderrTail = new Queue<string>(stderrLimit);
-            var stdout = new StringBuilder();
-            var exit = await Cli.Wrap(exePath)
+            using var stdout = new MemoryStream();
+            using var command = Cli.Wrap(exePath)
                 .WithArguments(args)
-                .WithStandardOutputPipe(PipeTarget.ToStringBuilder(stdout))
+                .WithStandardOutputPipe(PipeTarget.ToStream(stdout))
                 .WithStandardErrorPipe(PipeTarget.ToDelegate(line =>
                 {
                     const string progressPrefix = "@progress ";
@@ -121,9 +110,7 @@ public sealed class Backend(string exePath)
                                 ProtocolJson.Default.Progress);
                             if (p is not null) progress.Report(p);
                         }
-                        catch
-                        {
-                        }
+                        catch (JsonException) { }
 
                         return;
                     }
@@ -133,11 +120,13 @@ public sealed class Backend(string exePath)
                 }, Encoding.UTF8))
                 .WithValidation(CommandResultValidation.None)
                 .ExecuteAsync(ct);
+            var exit = await command.ConfigureAwait(false);
 
-            if (ProtocolData.ParseResult(stdout.ToString()) is { } result) return result;
+            if (ProtocolData.ParseResult(stdout.GetBuffer().AsSpan(0, (int)stdout.Length)) is { } result) return result;
 
             foreach (var line in stderrTail.Reverse())
-                if (ProtocolData.ParseResult(line) is { } structured)
+                if (line.AsSpan().TrimStart().StartsWith("{") &&
+                    ProtocolData.ParseResult(Encoding.UTF8.GetBytes(line)) is { } structured)
                     return structured;
 
             var tail = string.Join("\n", stderrTail);
@@ -153,7 +142,8 @@ public sealed class Backend(string exePath)
         }
         finally
         {
-            if (temp is not null) try { temp.Delete(recursive: true); } catch { }
+            try { temp?.Delete(recursive: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
     }
 }

@@ -1,6 +1,7 @@
 using UI.Utils;
 using Microsoft.UI.Reactor.Core;
 using Microsoft.UI.Reactor;
+using Microsoft.UI.Reactor.Localization;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
 using Windows.UI;
@@ -15,6 +16,15 @@ internal static class App
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
             Diagnostics.Log("unhandled", (e.ExceptionObject as Exception)?.HResult);
         _ = Task.Run(() => Diagnostics.Log("startup"));
+        ReactorStrings.Resolver = static (key, _) => key switch
+        {
+            ReactorStringKeys.MarkdownAlertNote => L.Text("alert.note"),
+            ReactorStringKeys.MarkdownAlertTip => L.Text("alert.tip"),
+            ReactorStringKeys.MarkdownAlertImportant => L.Text("alert.important"),
+            ReactorStringKeys.MarkdownAlertWarning => L.Text("alert.warning"),
+            ReactorStringKeys.MarkdownAlertCaution => L.Text("alert.caution"),
+            _ => null
+        };
         ReactorApp.Run<MainPage>(new WindowSpec
         {
             Title = L.Text("app.title"),

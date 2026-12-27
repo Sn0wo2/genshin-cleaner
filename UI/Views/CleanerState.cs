@@ -2,24 +2,21 @@ using UI.Utils;
 
 namespace UI;
 
-internal sealed record PreviewMode(string Group, string Command, string Action, string Glyph = "\uE71B",
+internal sealed record PreviewMode(string Command, string Action, string Glyph = "\uE71B",
     string SummaryKey = "rules.selectionSummary")
 {
-    internal static readonly PreviewMode Clean = new("Clean", "dry", "delete");
-
-    internal static readonly IReadOnlyDictionary<string, PreviewMode> Modes = new Dictionary<string, PreviewMode>
-    {
-        ["Clean"] = Clean,
-        ["Lock"] = new("Lock", "dry", "stub", "\uE72E"),
-        ["Unlock"] = new("Lock", "stubs", "unstub", "\uE785"),
-        ["Link"] = new("Link", "dry", "link"),
-        ["Folders"] = new("Link", "folders", "link-folder"),
-        ["Unlink"] = new("Link", "linked", "unlink", "\uE7A7"),
-        ["Compress"] = new("Compress", "compressible", "compress", "\uE8B7"),
-        ["Decompress"] = new("Compress", "compressed", "decompress", "\uE7A7"),
-        ["Dedupe"] = new("Dedupe", "duplicates", "dedupe", "\uE8C8", "rules.dedupeSummary"),
-        ["Detach"] = new("Dedupe", "hardlinks", "detach", "\uE7A7", "rules.detachSummary")
-    };
+    internal static readonly PreviewMode Clean = new("dry", "delete", "\uE74D");
+    internal static readonly PreviewMode Lock = new("dry", "stub", "\uE72E");
+    internal static readonly PreviewMode Unlock = new("stubs", "unstub", "\uE785");
+    internal static readonly PreviewMode[] Link =
+        [new("dry", "link"), new("folders", "link-folder"), new("linked", "unlink", "\uE7A7")];
+    internal static readonly PreviewMode[] Compress =
+        [new("compressible", "compress", "\uE8B7"), new("compressed", "decompress", "\uE7A7")];
+    internal static readonly PreviewMode[] Dedupe =
+    [
+        new("duplicates", "dedupe", "\uE8C8", "rules.dedupeSummary"),
+        new("hardlinks", "detach", "\uE7A7", "rules.detachSummary")
+    ];
 }
 
 public sealed class CleanerState
@@ -39,41 +36,21 @@ public sealed class CleanerState
     internal void RemoveCompleted(IEnumerable<string> files, ProtocolData.Failure[] failed)
     {
         var completedPaths = files.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        completedPaths.ExceptWith(failed.Where(f => f.Path is not null).Select(f => f.Path!));
-        Rules = Rules.Select(g =>
+        foreach (var failure in failed)
+            if (failure.Path != null) completedPaths.Remove(failure.Path);
+        var remaining = new List<RuleGroup>(Rules.Count);
+        foreach (var group in Rules)
         {
-            var remaining = g.Files.Where(f => !completedPaths.Contains(f.Path)).ToList();
-            return remaining.Count == g.Files.Count ? g : new RuleGroup
+            if (!group.Files.Exists(f => completedPaths.Contains(f.Path)))
             {
-                Id = g.Id,
-                Params = g.Params,
-                Expanded = g.Expanded,
-                Files = remaining
-            };
-        }).Where(g => g.Files.Count > 0).ToList();
-    }
-
-    internal (int Total, int Selected, int Standard, int SelectedStandard, long TotalBytes, long SelectedBytes) SelectionSummary()
-    {
-        var summary = (Total: 0, Selected: 0, Standard: 0, SelectedStandard: 0, TotalBytes: 0L, SelectedBytes: 0L);
-        checked
-        {
-            foreach (var group in Rules)
-            {
-                summary.Total += group.Files.Count;
-                if (group.CanSelectAll) summary.Standard += group.Files.Count;
-                foreach (var file in group.Files)
-                {
-                    summary.TotalBytes += file.Size;
-                    if (!file.Selected) continue;
-                    summary.Selected++;
-                    if (group.CanSelectAll) summary.SelectedStandard++;
-                    summary.SelectedBytes += file.Size;
-                }
+                remaining.Add(group);
+                continue;
             }
+            var keep = group.Files.FindAll(f => !completedPaths.Contains(f.Path));
+            if (keep.Count != 0)
+                remaining.Add(new RuleGroup { Id = group.Id, Params = group.Params, Expanded = group.Expanded, Files = keep });
         }
-
-        return summary;
+        Rules = remaining;
     }
 }
 

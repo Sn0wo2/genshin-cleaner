@@ -84,10 +84,10 @@ linters:
 
   exclusions:
     rules:
-      - path: ^(cmd/genshin-cleaner/main|internal/cleaner/workflow|internal/game/discovery)\.go$
+      - path: ^(cmd/genshin-cleaner/main|internal/cleaner/(workflow|inventory)|internal/storage/library|internal/game/discovery)\.go$
         linters:
           - maintidx
-        source: ^func (main|Run|Discover)\(
+        source: ^func (main|Run|Discover|\(stats \*ManifestReport\) Sync|\(s \*Lock\) Move)\(
       - path: ^internal/(game/discovery|cleaner/workflow)\.go$
         linters:
           - gosmopolitan
@@ -101,16 +101,16 @@ linters:
         linters:
           - gosec
         text: '^G304:'
-      - path: ^internal/cleaner/workflow\.go$
+      - path: ^internal/cleaner/inventory\.go$
         linters:
           - gosec
         text: '^(G401|G501):'
         source: 'crypto/md5|md5\.Sum\(data\)'
-      - path: ^internal/(cleaner/workflow|storage/storage)\.go$
+      - path: ^internal/(cleaner/(workflow|inventory)|storage/storage)\.go$
         linters:
           - gosec
         text: '^G304:'
-        source: 'os\.(ReadFile\((path|legacyPath|p|dst)\)|ReadFile\(filepath\.Join\(home, "AppData", "LocalLow", "miHoYo", name, "info\.txt"\)\)|Open\((src|p)\))'
+        source: 'os\.(ReadFile\((path|legacyPath|p|dst)\)|Open\(p\))'
       - path: ^internal/cleaner/workflow\.go$
         linters:
           - nilerr

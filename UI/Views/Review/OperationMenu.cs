@@ -9,9 +9,8 @@ public sealed partial class MainPage
 {
     private Element OperationMenu()
     {
-        void Select(string key)
+        void Select(PreviewMode target)
         {
-            var target = PreviewMode.Modes[key];
             if (_state.Busy || _state.Selected == null || _state.Mode == target) return;
             _state.Mode = target;
             _ = RefreshPreview();
@@ -29,12 +28,12 @@ public sealed partial class MainPage
                 started = true;
                 SetBusy("manifest.progress");
                 var result = sync
-                    ? await _backend.Act("stub", root, [], null, NewUiProgress())
-                    : await _backend.Preview("verify", root, NewUiProgress());
+                    ? await _backend.Act("stub", root, [], progress: _reporter)
+                    : await _backend.Run("verify", root, _reporter, _lifetime.Token);
                 var outcome = ProtocolData.DeleteFrom(result.Data);
                 if (sync && result.Partial && outcome?.Manifests?.PermissionDenied == true &&
                     await ConfirmElevation("manifest", outcome.Failed?.Length ?? 0) &&
-                    await _backend.ElevatedAct("stub", root, [], null) is { } retry)
+                    await _backend.ElevatedAct("stub", root, []) is { } retry)
                 {
                     result = retry;
                     outcome = ProtocolData.DeleteFrom(result.Data);
@@ -55,29 +54,26 @@ public sealed partial class MainPage
 
         var menu = HStack(8,
             DropDownButton(L.Text("review.previewAction"), MenuItems(
-                MenuItem(L.Text("review.title"), () => Select("Clean")),
-                MenuItem(L.Text("stub.previewTitle"), () => Select("Lock")),
-                MenuItem(L.Text("review.unstub"), () => Select("Unlock")),
+                MenuItem(L.Text("review.title"), () => Select(PreviewMode.Clean)),
+                MenuItem(L.Text("stub.previewTitle"), () => Select(PreviewMode.Lock)),
+                MenuItem(L.Text("review.unstub"), () => Select(PreviewMode.Unlock)),
                 MenuItem(L.Text("manifest.check"), () => Inspect(false)),
                 MenuItem(L.Text("manifest.sync"), () => Inspect(true)))),
-            Button(L.Text("review.move"), () => Select("Link")),
+            Button(L.Text("review.move"), () => Select(PreviewMode.Link[0])),
             DropDownButton(L.Text("review.optimize"), MenuItems(
-                MenuItem(L.Text("review.hardlinks"), () => Select("Dedupe")),
-                MenuItem(L.Text("compress.previewTitle"), () => Select("Compress")))));
-        if (_state.Mode == PreviewMode.Clean || _state.Mode.Group == "Lock") return menu;
+                MenuItem(L.Text("review.hardlinks"), () => Select(PreviewMode.Dedupe[0])),
+                MenuItem(L.Text("compress.previewTitle"), () => Select(PreviewMode.Compress[0])))));
+        var modes = PreviewMode.Link.Contains(_state.Mode) ? PreviewMode.Link
+            : PreviewMode.Compress.Contains(_state.Mode) ? PreviewMode.Compress
+            : PreviewMode.Dedupe.Contains(_state.Mode) ? PreviewMode.Dedupe : null;
+        if (modes == null) return menu;
 
-        var options = PreviewMode.Modes.Where(pair => pair.Value.Group == _state.Mode.Group).Select(pair =>
-        {
-            var label = pair.Key switch
+        var suffix = modes == PreviewMode.Compress ? ".previewTitle" : ".primary";
+        var options = modes.Select(mode =>
+            RadioButton(L.Text(mode.Action + suffix), mode == _state.Mode, check =>
             {
-                "Compress" or "Decompress" => pair.Value.Action + ".previewTitle",
-                _ => pair.Value.Action + ".primary"
-            };
-            return RadioButton(L.Text(label), pair.Value == _state.Mode, check =>
-            {
-                if (check) Select(pair.Key);
-            });
-        });
+                if (check) Select(mode);
+            }));
         return VStack(8, menu, HStack(16, options.ToArray()));
     }
 }

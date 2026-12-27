@@ -5,7 +5,7 @@ go 1.26.12
 require (
 	github.com/Sn0wo2/caelum v0.7.0
 	github.com/cespare/xxhash/v2 v2.3.0
-	github.com/google/go-github/v93 v93.0.0
+	github.com/google/go-github/v94 v94.0.0
 	github.com/hashicorp/go-version v1.9.0
 	github.com/spf13/cobra v1.10.2
 	golang.org/x/sys v0.51.0
@@ -21,6 +21,7 @@ require (
 	github.com/spf13/pflag v1.1.0 // indirect
 	github.com/stretchr/testify v1.12.1 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
+	golang.org/x/oauth2 v0.38.0 // indirect
 )
 
 tool github.com/akavel/rsrc

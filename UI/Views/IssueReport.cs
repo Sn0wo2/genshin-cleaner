@@ -13,7 +13,7 @@ public sealed partial class MainPage
     private async Task ShowIssue()
     {
         var logs = await Task.Run(Diagnostics.RecentEvents);
-        if (_dialog != null || _state.Busy) return;
+        if (_pendingDialog != null || _state.Busy || _lifetime.IsCancellationRequested) return;
 
         var version = typeof(MainPage).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
             .FirstOrDefault(item => item.Key == "BackendVersion")?.Value;
@@ -30,8 +30,9 @@ public sealed partial class MainPage
         body[environmentIndex] = environment;
         var endpoint = $"https://github.com/Sn0wo2/genshin-cleaner/issues/new?template={template}&body=";
         var heading = $"### {L.Text("issue.recent")}\n\n";
+        var prefix = string.Join('\n', body) + "\n\n";
         var remaining = 1900 - endpoint.Length -
-            Uri.EscapeDataString(string.Join('\n', body) + "\n\n" + heading + "```jsonl\n```").Length;
+            Uri.EscapeDataString(prefix + heading + "```jsonl\n```").Length;
         var events = new System.Text.StringBuilder();
         foreach (var line in logs)
         {
@@ -41,19 +42,20 @@ public sealed partial class MainPage
             remaining -= length;
         }
         var section = heading + (events.Length == 0 ? L.Text("issue.empty") : $"```jsonl\n{events}```");
-        var draft = string.Join('\n', body) + "\n\n" + section;
+        var draft = prefix + section;
         var content = VStack(12, TextBlock(L.Text("issue.preview")).TextWrapping(),
             MarkdownView.Render($"{environment}\n\n{section}").MaxHeight(280),
             Button(L.Text("issue.logs"), async () =>
             {
+                var pending = _pendingDialog;
                 try
                 {
                     var folder = await Windows.Storage.StorageFolder.GetFolderFromPathAsync(Diagnostics.LogDirectory);
                     if (await Windows.System.Launcher.LaunchFolderAsync(folder)) return;
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or COMException) { }
-                if (_dialog != null) _dialog = _dialog with { Title = L.Text("issue.failedLogs") };
-                Refresh();
+                if (pending is { Task.IsCompleted: false } && pending == _pendingDialog && _dialog is { } dialog)
+                    _setDialog(dialog with { Title = L.Text("issue.failedLogs") });
             }));
         if (await ShowAsync(L.Text("issue.open"), content, L.Text("issue.github"), L.Text("dialog.cancel"))
             != ContentDialogResult.Primary) return;

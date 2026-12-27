@@ -19,29 +19,47 @@ public sealed partial class MainPage : Component
     private bool _noResults;
     private CancellationTokenSource? _autoScan;
 
+    private CancellationTokenSource _lifetime = null!;
     private Window _window = null!;
 
     public override Element Render()
     {
         _window = UseWindow()!.NativeWindow;
         (_, _invalidate) = UseState(0);
+        (_dialog, _setDialog) = UseState<ContentDialogElement?>(null);
         UseEffect(() =>
         {
+            _lifetime = new CancellationTokenSource();
             L.LanguageChanged += OnLanguageChanged;
-            if (_window.Content is FrameworkElement { IsLoaded: false } root)
-                root.Loaded += OnPageLoaded;
+            var root = _window.Content as FrameworkElement;
+            if (root is { IsLoaded: false }) root.Loaded += OnPageLoaded;
             else OnPageLoaded(null, null);
-            return () => L.LanguageChanged -= OnLanguageChanged;
+            return () =>
+            {
+                L.LanguageChanged -= OnLanguageChanged;
+                if (root != null) root.Loaded -= OnPageLoaded;
+                _invalidate = null;
+                _lifetime.Cancel();
+                _lifetime.Dispose();
+                _pendingDialog?.TrySetResult(Microsoft.UI.Xaml.Controls.ContentDialogResult.None);
+                _pendingDialog = null;
+            };
         }, []);
 
-        var top = new List<Element> { AppHeader() };
-        if (_state.Installs.Count > 0) top.Add(InstallPicker().IsEnabled(!_state.Busy));
-        if (_state.Selected != null) top.Add(OperationMenu().IsEnabled(!_state.Busy));
-        var body = _state.Busy ? ProgressView() : _state.Installs.Count == 0 ? StartView() : ReviewView();
+        var header = UseMemo(AppHeader, L.CurrentLocale, _state.Busy, _update);
+        var top = UseMemo(() =>
+        {
+            var items = new List<Element> { header };
+            if (_state.Installs.Count > 0) items.Add(InstallPicker().IsEnabled(!_state.Busy));
+            if (_state.Selected != null) items.Add(OperationMenu().IsEnabled(!_state.Busy));
+            return VStack(16, items.ToArray()).Margin(32, 16, 32, 16).Grid(row: 1);
+        }, header, _state.Installs, _state.Selected ?? "", _state.Mode);
+        var body = UseMemo(() =>
+            (_state.Busy ? ProgressView() : _state.Installs.Count == 0 ? StartView() : ReviewView())
+            .Margin(32, 0, 32, 24).Grid(row: 2), _revision);
         return Grid([GridSize.Star()], [GridSize.Auto, GridSize.Auto, GridSize.Star()],
             TitleBar(L.Text("app.title")).Icon("ms-appx:///Assets/AppIcon.ico"),
-            VStack(16, top.ToArray()).Margin(32, 16, 32, 16).Grid(row: 1),
-            body.Margin(32, 0, 32, 24).Grid(row: 2), _dialog ?? Empty());
+            top, body, _dialog ?? Empty());
     }
 
     private void OnLanguageChanged(object? sender, EventArgs e)
@@ -57,10 +75,10 @@ public sealed partial class MainPage : Component
     {
         if (sender is FrameworkElement root) root.Loaded -= OnPageLoaded;
         await Task.Yield();
-        if (_window.Content is not FrameworkElement { IsLoaded: true }) return;
+        if (_lifetime.IsCancellationRequested || _window.Content is not FrameworkElement { IsLoaded: true }) return;
         if (!L.DisclaimerAccepted)
             await ShowDisclaimer(countdown: true);
-        await CheckUpdate();
+        if (!_lifetime.IsCancellationRequested) await CheckUpdate();
     }
 
     private async void OnActClick()
@@ -69,11 +87,19 @@ public sealed partial class MainPage : Component
         var needsRefresh = false;
         try
         {
-            if (_state is not { Busy: false, Selected: { } root } || !_state.HasSelection) return;
+            if (_state is not { Busy: false, Selected: { } root }) return;
 
             var action = _state.Mode.Action;
-
             var rules = _state.Rules;
+            var files = new List<string>();
+            long size = 0;
+            foreach (var file in _state.SelectedFiles)
+            {
+                files.Add(file.Path);
+                size = checked(size + file.Size);
+            }
+            if (files.Count == 0) return;
+
             string? linkDir = null;
             if (action is "link" or "link-folder")
             {
@@ -82,27 +108,24 @@ public sealed partial class MainPage : Component
                 linkDir = folder.Path;
             }
 
-            var files = _state.SelectedFiles.Select(f => f.Path).ToList();
             var count = files.Count;
-            var bytes = DisplayFormat.Bytes(_state.SelectedBytes);
+            var bytes = DisplayFormat.Bytes(size);
 
             if (!await ConfirmAction(action, root, count, bytes, linkDir)) return;
-            if (_state.Busy || !ReferenceEquals(rules, _state.Rules)) return;
+            if (_lifetime.IsCancellationRequested || _state.Busy || !ReferenceEquals(rules, _state.Rules)) return;
 
             actionStarted = needsRefresh = true;
             _ = Task.Run(() => Diagnostics.Log("apply"));
             SetBusy(action + ".progress");
-            var result = await _backend.Act(action, root, files, linkDir, NewUiProgress());
+            var result = await _backend.Act(action, root, files, linkDir, _reporter);
             needsRefresh = result.Status is not 201;
 
             var outcome = result.Succeeded ? ProtocolData.DeleteFrom(result.Data) : null;
-            if (result.Partial && await ConfirmElevation(action, outcome?.Failed.Length ?? 0))
+            if (result.Partial && await ConfirmElevation(action, outcome?.Failed?.Length ?? 0) &&
+                await _backend.ElevatedAct(action, root, files, linkDir) is { } elevated)
             {
-                if (await _backend.ElevatedAct(action, root, files, linkDir) is { } elevated)
-                {
-                    result = elevated;
-                    outcome = result.Succeeded ? ProtocolData.DeleteFrom(result.Data) : null;
-                }
+                result = elevated;
+                outcome = result.Succeeded ? ProtocolData.DeleteFrom(result.Data) : null;
             }
 
             if (result.Succeeded)
@@ -117,8 +140,11 @@ public sealed partial class MainPage : Component
                         L.Format(action + ".doneBody", outcome?.DoneItems ?? 0, count,
                             DisplayFormat.Bytes(outcome?.FreedBytes ?? 0), bytes) + summary);
 
-                _state.RemoveCompleted(files, failed);
-                needsRefresh = false;
+                if (outcome != null && (!result.Partial || failed.Length > 0 && failed.All(f => f.Path != null)))
+                {
+                    _state.RemoveCompleted(files, failed);
+                    needsRefresh = false;
+                }
             }
             else
             {
@@ -155,27 +181,24 @@ public sealed partial class MainPage : Component
             }
 
             _ = Task.Run(() => Diagnostics.Log("scan"));
-            using var autoScan = browse ? null : new CancellationTokenSource();
+            using var autoScan = browse ? null : CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
             _autoScan = autoScan;
-            SetBusy("scan.progress");
-            if (!browse)
-            {
-                OnGameSelected(null);
-                _noResults = false;
-            }
 
-            while (true)
+            for (;; browse = true)
             {
-                var folder = browse ? await PickFolderAsync() : null;
-                if (browse && folder is null) return;
-
-                var result = await _backend.List(folder?.Path, NewUiProgress(), _autoScan?.Token ?? default);
-                _autoScan = null;
-                if (!browse && autoScan?.IsCancellationRequested == true)
+                SetBusy("scan.progress");
+                if (!browse)
                 {
-                    browse = true;
-                    continue;
+                    OnGameSelected(null);
+                    _noResults = false;
                 }
+                var folder = browse ? await PickFolderAsync() : null;
+                if (_lifetime.IsCancellationRequested || browse && folder is null) return;
+
+                var result = await _backend.List(folder?.Path, _reporter, _autoScan?.Token ?? _lifetime.Token);
+                _autoScan = null;
+                if (_lifetime.IsCancellationRequested) return;
+                if (!browse && autoScan?.IsCancellationRequested == true) continue;
                 if (!result.Succeeded)
                 {
                     await ShowInfo(L.Text("scan.failedTitle"), result.Msg);
@@ -185,11 +208,17 @@ public sealed partial class MainPage : Component
                 var found = ProtocolData.InstallsFrom(result.Data);
                 if (found.Count > 0)
                 {
-                    var roots = StringComparer.OrdinalIgnoreCase;
-                    _state.Installs = browse
-                        ? _state.Installs.Concat(found).DistinctBy(i => i.Root, roots).ToList()
-                        : found;
-                    OnGameSelected(browse || found.Count == 1 ? found[0].Root : null);
+                    if (browse)
+                    {
+                        var roots = StringComparer.OrdinalIgnoreCase;
+                        _state.Installs = _state.Installs.UnionBy(found, i => i.Root, roots).ToList();
+                        OnGameSelected(_state.Installs.First(i => roots.Equals(i.Root, found[0].Root)).Root);
+                    }
+                    else
+                    {
+                        _state.Installs = found;
+                        OnGameSelected(found.Count == 1 ? found[0].Root : null);
+                    }
                     break;
                 }
 
@@ -201,7 +230,6 @@ public sealed partial class MainPage : Component
                 }
 
                 _noResults = true;
-                browse = true;
             }
         }
         catch (Exception ex)
@@ -244,8 +272,8 @@ public sealed partial class MainPage : Component
         SetBusy("review.loading");
         try
         {
-            var result = await _backend.Preview(_state.Mode.Command, _state.Selected, NewUiProgress());
-            if (result.Succeeded) _state.Rules = ProtocolData.RuleGroups(result.Data);
+            var result = await _backend.Run(_state.Mode.Command, _state.Selected, _reporter, _lifetime.Token);
+            if (result.Succeeded) _state.Rules = await Task.Run(() => ProtocolData.RuleGroups(result.Data));
             else _previewError = "review.dryRunFailedTitle";
         }
         catch (Exception ex)
@@ -257,13 +285,5 @@ public sealed partial class MainPage : Component
         {
             SetBusy(null);
         }
-    }
-
-    private void SetBusy(string? msgKey)
-    {
-        _state.Busy = msgKey is not null;
-        _busyKey = msgKey;
-        _progress = null;
-        Refresh();
     }
 }

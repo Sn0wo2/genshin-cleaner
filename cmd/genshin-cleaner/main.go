@@ -7,8 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -19,43 +19,12 @@ import (
 	"github.com/Sn0wo2/caelum"
 	"github.com/Sn0wo2/genshin-cleaner/internal/cleaner"
 	"github.com/Sn0wo2/genshin-cleaner/internal/game"
-	"github.com/google/go-github/v93/github"
+	"github.com/google/go-github/v94/github"
 	"github.com/hashicorp/go-version"
 	"github.com/spf13/cobra"
 )
 
-type protocolWriter struct {
-	io.Writer
-	continued bool
-}
-
-func (w *protocolWriter) Write(data []byte) (int, error) {
-	payload := data
-	if !w.continued {
-		payload = bytes.TrimLeft(data, " ")
-	}
-
-	w.continued = len(data) > 0 && data[len(data)-1] != '\n'
-	n, err := w.Writer.Write(payload)
-
-	return len(data) - len(payload) + n, err
-}
-
 func main() {
-	protocol := caelum.DefaultConfig()
-	protocol.DisableCaller = true
-	protocol.Stacktrace = []caelum.Level{}
-	protocol.Writers = []caelum.Writer{{
-		Target: caelum.WriterTargetBuffered, Format: caelum.FormatCompact,
-		Compact: &caelum.Formatter{DisableTime: true, ColorDepth: caelum.ColorDepthNoColor, Style: &caelum.Style{}},
-	}}
-	protocol.Writer = &protocolWriter{Writer: os.Stderr}
-
-	diagnostic, err := caelum.New(protocol)
-	if err != nil {
-		os.Exit(1)
-	}
-
 	cmd := &cobra.Command{
 		Use:           "genshin-cleaner-backend",
 		Short:         "Clean removable Genshin Impact resource files",
@@ -64,11 +33,22 @@ func main() {
 		SilenceUsage:  true,
 	}
 
-	logFormat := cmd.PersistentFlags().String("log-format", "text", "console log format: text or json")
-	logLevel := cmd.PersistentFlags().String("log-level", "info", "minimum log level: trace, debug, info, warn, error")
-	cmd.PersistentFlags().String("root", "", "path to the game directory or its parent")
-	cmd.PersistentFlags().Bool("json", false, "write the result as JSON")
-	cmd.PersistentFlags().String("output", "", "write the JSON result to a file instead of stdout")
+	var (
+		root, output string
+		jsonMode     bool
+	)
+
+	type options struct {
+		raw, selectionFile, linkDir string
+		keep, drop                  []string
+	}
+
+	flags := cmd.PersistentFlags()
+	logFormat := flags.String("log-format", "text", "console log format: text or json")
+	logLevel := flags.String("log-level", "info", "minimum log level: trace, debug, info, warn, error")
+	flags.StringVar(&root, "root", "", "path to the game directory or its parent")
+	flags.BoolVar(&jsonMode, "json", false, "write the result as JSON")
+	flags.StringVar(&output, "output", "", "write the JSON result to a file instead of stdout")
 
 	const (
 		actionUpdate cleaner.Action = "check-update"
@@ -77,10 +57,7 @@ func main() {
 
 	var emittedExitCode int
 
-	runCommand := func(cmd *cobra.Command, action cleaner.Action, stage, msg string) error {
-		jsonMode, _ := cmd.Flags().GetBool("json")
-		output, _ := cmd.Flags().GetString("output")
-
+	runCommand := func(cmd *cobra.Command, action cleaner.Action, stage, msg string, opts options) error {
 		type totals struct {
 			TotalItems int   `json:"totalItems"`
 			TotalBytes int64 `json:"totalBytes"`
@@ -113,7 +90,7 @@ func main() {
 			Manifests *cleaner.ManifestReport `json:"manifests,omitempty"`
 			Rules     []cleaner.Rule          `json:"rules,omitempty"`
 			*mutationData
-			Failed *[]failure `json:"failed,omitempty"`
+			Failed []failure `json:"failed,omitempty"`
 			failed error
 		}
 
@@ -161,13 +138,13 @@ func main() {
 				b.WriteString("\n  game: " + data.Genshin.Root)
 				_, _ = fmt.Fprintf(&b, "\n  targets: %d item(s), %s", data.TotalItems, formatBytes(data.TotalBytes))
 
-				var total, shown int
+				var shown int
 
+			samples:
 				for _, r := range data.Rules {
-					total += len(r.Targets)
 					for _, t := range r.Targets {
 						if shown >= 5 {
-							break
+							break samples
 						}
 
 						if shown == 0 {
@@ -189,8 +166,8 @@ func main() {
 					}
 				}
 
-				if total > shown {
-					_, _ = fmt.Fprintf(&b, "\n    ... +%d more", total-shown)
+				if data.TotalItems > shown {
+					_, _ = fmt.Fprintf(&b, "\n    ... +%d more", data.TotalItems-shown)
 				}
 			default:
 				b.WriteString("\n  game: " + data.Genshin.Root)
@@ -208,6 +185,7 @@ func main() {
 					b.WriteString("\n  warning: " + issue)
 				}
 			}
+
 			if data.failed != nil {
 				lines := strings.Split(data.failed.Error(), "\n")
 				if len(lines) > 3 {
@@ -231,6 +209,9 @@ func main() {
 		started := time.Now()
 		source := caelum.String("source", "backend")
 		operation := caelum.String("action", string(action))
+
+		var logger *caelum.Logger
+
 		emit := func(res result) error {
 			level := caelum.LevelInfo
 
@@ -263,10 +244,12 @@ func main() {
 				}
 			}
 
-			_ = caelum.Log(level, "operation_result", fields...)
+			if logger != nil {
+				_ = logger.Log(level, "operation_result", fields...)
+			}
 
 			if jsonMode && res.Data != nil && res.Data.failed != nil {
-				failures := []failure{}
+				var failures []failure
 
 				var walk func(error)
 
@@ -285,58 +268,34 @@ func main() {
 
 					f := failure{Reason: err.Error()}
 
-					var pe *cleaner.PathError
-					if errors.As(err, &pe) {
+					if pe, ok := errors.AsType[*cleaner.PathError](err); ok {
 						f.Path = pe.Path
-					} else {
-						var fpe *fs.PathError
-						if errors.As(err, &fpe) {
-							f.Path = fpe.Path
-						}
+					} else if pe, ok := errors.AsType[*fs.PathError](err); ok {
+						f.Path = pe.Path
 					}
 
 					failures = append(failures, f)
 				}
 				walk(res.Data.failed)
-				res.Data.Failed = &failures
+				res.Data.Failed = failures
 			}
 
-			var message string
+			if !jsonMode {
+				_, err := fmt.Fprintln(cmd.OutOrStdout(), renderResult(res))
 
-			if jsonMode {
-				data, err := json.Marshal(res)
-				if err != nil {
-					return err
-				}
-
-				message = string(data)
-			} else {
-				message = renderResult(res)
+				return err
 			}
 
-			destination := cmd.OutOrStdout()
-
-			if jsonMode && output != "" {
-				file, err := os.OpenFile(output, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-				if err != nil {
-					return err
-				}
-				defer func() { _ = file.Close() }()
-
-				destination = file
+			if output == "" {
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(res)
 			}
 
-			replyConfig := protocol
-			replyConfig.Capacity = max(65536, len(message)+1024)
-			replyConfig.Writer = &protocolWriter{Writer: destination}
-
-			reply, err := caelum.New(replyConfig)
+			file, err := os.OpenFile(output, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 			if err != nil {
 				return err
 			}
-			defer func() { _ = reply.Close() }()
 
-			return reply.Info(message)
+			return errors.Join(json.NewEncoder(file).Encode(res), file.Close())
 		}
 
 		setupError := func(err error) error {
@@ -383,14 +342,16 @@ func main() {
 				return ""
 			}
 
-			path := filepath.Join(dir, started.Format("backend-2006-01-02.jsonl"))
+			const logLayout = "backend-2006-01-02.jsonl"
+
+			path := filepath.Join(dir, started.Format(logLayout))
 			if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 				entries, _ := os.ReadDir(dir)
-				cutoff := started.AddDate(0, 0, -6).Format("backend-2006-01-02.jsonl")
+				cutoff := started.AddDate(0, 0, -6).Format(logLayout)
 
 				for _, entry := range entries {
 					name := entry.Name()
-					if _, err := time.Parse("backend-2006-01-02.jsonl", name); err == nil && name < cutoff && !entry.IsDir() {
+					if _, err := time.Parse(logLayout, name); err == nil && name < cutoff && !entry.IsDir() {
 						_ = os.Remove(filepath.Join(dir, name))
 					}
 				}
@@ -405,10 +366,10 @@ func main() {
 			})
 		}
 
-		logger, err := caelum.Init(cfg)
+		logger, err = caelum.New(cfg)
 		if err != nil && logPath != "" {
 			cfg.Writers = cfg.Writers[:1]
-			logger, err = caelum.Init(cfg)
+			logger, err = caelum.New(cfg)
 		}
 
 		if err != nil {
@@ -417,90 +378,71 @@ func main() {
 
 		defer func() { _ = logger.Close() }()
 
-		_ = caelum.Debug("operation_start", source, operation, caelum.String("version", buildVersion),
+		_ = logger.Debug("operation_start", source, operation, caelum.String("version", buildVersion),
 			caelum.Bool("json", jsonMode), caelum.Bool("output_file", output != ""), caelum.Bool("mutating", action.Mutates()))
 		if output != "" && !jsonMode {
 			return setupError(errors.New("--output requires --json"))
 		}
 
-		root, _ := cmd.Flags().GetString("root")
-
-		var linkDir string
-		if action == cleaner.Link || action == cleaner.LinkFolder {
-			linkDir, _ = cmd.Flags().GetString("link-dir")
-		}
-
 		var selection *cleaner.Selection
 
-		if action == cleaner.Dry || action.Mutates() {
-			raw, _ := cmd.Flags().GetString("selection")
-
-			path, _ := cmd.Flags().GetString("selection-file")
-			if raw != "" || path != "" {
-				data := []byte(raw)
-				if path != "" {
-					data, err = os.ReadFile(path)
-					if err != nil {
-						return setupError(fmt.Errorf("read selection file: %w", err))
-					}
+		if opts.raw != "" || opts.selectionFile != "" {
+			var data []byte
+			if opts.selectionFile == "" {
+				data = []byte(opts.raw)
+			} else {
+				data, err = os.ReadFile(opts.selectionFile)
+				if err != nil {
+					return setupError(fmt.Errorf("read selection file: %w", err))
 				}
+			}
 
-				data = bytes.TrimSpace(bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF}))
-				if len(data) == 0 || data[0] != '{' || data[len(data)-1] != '}' {
-					return setupError(errors.New("selection must be a JSON object"))
+			data = bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
+			if len(data) == 0 || data[0] != '{' || data[len(data)-1] != '}' {
+				return setupError(errors.New("selection must be a JSON object"))
+			}
+
+			if !utf8.Valid(data) {
+				return setupError(errors.New("selection must be valid UTF-8"))
+			}
+
+			selection = &cleaner.Selection{}
+			if err := json.Unmarshal(data, selection); err != nil {
+				return setupError(fmt.Errorf("invalid selection: %w", err))
+			}
+		} else if keep, drop := opts.keep, opts.drop; keep != nil || drop != nil {
+			selection = &cleaner.Selection{}
+
+			for _, value := range keep {
+				if strings.TrimSpace(value) == "" {
+					return setupError(errors.New("--keep requires non-empty rule ids or paths"))
 				}
+			}
 
-				if !utf8.Valid(data) {
-					return setupError(errors.New("selection must be valid UTF-8"))
+			for _, value := range drop {
+				if strings.TrimSpace(value) == "" {
+					return setupError(errors.New("--drop requires non-empty rule ids or paths"))
 				}
+			}
 
-				selection = &cleaner.Selection{}
-				if err := json.Unmarshal(data, selection); err != nil {
-					return setupError(fmt.Errorf("invalid selection: %w", err))
-				}
-			} else if cmd.Flags().Changed("keep") || cmd.Flags().Changed("drop") {
-				selection = &cleaner.Selection{}
+			if keep != nil {
+				selection.Keep = &keep
+			}
 
-				for _, name := range []string{"keep", "drop"} {
-					flag := cmd.Flags().Lookup(name)
-					if !flag.Changed {
-						continue
-					}
-
-					value, ok := flag.Value.(interface{ GetSlice() []string })
-					if !ok {
-						continue
-					}
-
-					values := value.GetSlice()
-					for _, value := range values {
-						if strings.TrimSpace(value) == "" {
-							return setupError(fmt.Errorf("--%s requires non-empty rule ids or paths", name))
-						}
-					}
-
-					if name == "keep" {
-						selection.Keep = &values
-					} else {
-						selection.Drop = &values
-					}
-				}
+			if drop != nil {
+				selection.Drop = &drop
 			}
 		}
 
-		run := func(cmd *cobra.Command, action cleaner.Action, root, linkDir string, selection *cleaner.Selection, stage, msg string) (res result) {
+		res := func() (res result) {
 			defer func() {
 				if r := recover(); r != nil {
 					res = result{Status: statusFailed, Msg: fmt.Sprintf("backend panic: %v\n%s", r, debug.Stack())}
 				}
 			}()
 
-			if action.Mutates() && (selection == nil || (selection.Keep == nil && selection.Drop == nil)) {
-				return result{Status: statusFailed, Msg: "no selection given for mutating action"}
-			}
-
-			if (action == cleaner.Link || action == cleaner.LinkFolder) && linkDir == "" {
-				return result{Status: statusFailed, Msg: "no link library given"}
+			if err := action.Validate(selection, opts.linkDir); err != nil {
+				return result{Status: statusFailed, Msg: err.Error()}
 			}
 
 			data := resultData{V: wireVersion, Version: buildVersion, Stage: "list"}
@@ -515,9 +457,38 @@ func main() {
 					return result{Status: statusFailed, Msg: err.Error()}
 				}
 
-				release, _, err := client.Repositories.GetLatestRelease(cmd.Context(), "Sn0wo2", "genshin-cleaner")
+				release, resp, err := client.Repositories.GetLatestRelease(cmd.Context(), "Sn0wo2", "genshin-cleaner")
 				if err != nil {
-					return result{Status: statusFailed, Msg: err.Error()}
+					if resp == nil || (resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests) {
+						return result{Status: statusFailed, Msg: err.Error()}
+					}
+
+					const releases = "https://github.com/Sn0wo2/genshin-cleaner/releases/"
+
+					req, err := http.NewRequestWithContext(cmd.Context(), http.MethodHead, releases+"latest", nil)
+					if err != nil {
+						return result{Status: statusFailed, Msg: err.Error()}
+					}
+
+					web := http.Client{
+						Timeout:       10 * time.Second,
+						CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+					}
+
+					redirect, err := web.Do(req)
+					if err != nil {
+						return result{Status: statusFailed, Msg: err.Error()}
+					}
+
+					_ = redirect.Body.Close()
+
+					location, err := redirect.Location()
+					if err != nil || redirect.StatusCode < 300 || redirect.StatusCode >= 400 || !strings.HasPrefix(location.String(), releases+"tag/") {
+						return result{Status: statusFailed, Msg: "unexpected latest release response: " + redirect.Status}
+					}
+
+					tag := strings.TrimPrefix(location.String(), releases+"tag/")
+					release = &github.RepositoryRelease{TagName: tag, HTMLURL: location.String()}
 				}
 
 				latest, err := version.NewSemver(release.GetTagName())
@@ -537,9 +508,9 @@ func main() {
 			}
 
 			scanStart := time.Now()
-			_ = caelum.Trace("discovery_start", source, operation, caelum.Bool("explicit_root", root != ""))
-			games, failedScan := game.Discover(root, func(err error) { _ = caelum.Warn(err.Error(), source, operation) })
-			_ = caelum.Debug("discovery_result", source, operation, caelum.Int("installs", len(games)),
+			_ = logger.Trace("discovery_start", source, operation, caelum.Bool("explicit_root", root != ""))
+			games, failedScan := game.Discover(root, func(err error) { _ = logger.Warn(err.Error(), source, operation) })
+			_ = logger.Debug("discovery_result", source, operation, caelum.Int("installs", len(games)),
 				caelum.Bool("failed", failedScan != nil), caelum.Int64("duration_ms", time.Since(scanStart).Milliseconds()))
 
 			status := statusOK
@@ -574,7 +545,7 @@ func main() {
 
 			var last time.Time
 
-			report, err := cleaner.Run(*data.Genshin, action, selection, linkDir, func(force bool, filesDone, filesTotal int, doneBytes, totalBytes int64) {
+			report, err := cleaner.Run(*data.Genshin, action, selection, opts.linkDir, func(force bool, filesDone, filesTotal int, doneBytes, totalBytes int64) {
 				if !force {
 					now := time.Now()
 					if now.Sub(last) < 100*time.Millisecond {
@@ -584,8 +555,13 @@ func main() {
 					last = now
 				}
 
-				if jsonMode && level == caelum.LevelTrace {
-					_ = caelum.Trace("progress", source, operation, caelum.Int("done_items", filesDone),
+				if !jsonMode || level == caelum.LevelTrace {
+					log := logger.Info
+					if jsonMode {
+						log = logger.Trace
+					}
+
+					_ = log("progress", source, operation, caelum.Int("done_items", filesDone),
 						caelum.Int("total_items", filesTotal), caelum.Int64("done_bytes", doneBytes), caelum.Int64("total_bytes", totalBytes))
 				}
 
@@ -597,11 +573,8 @@ func main() {
 						FilesTotal int    `json:"filesTotal"`
 						Msg        string `json:"msg"`
 					}{doneBytes, totalBytes, filesDone, filesTotal, "progress"}); err == nil {
-						_ = diagnostic.Info("@progress " + string(data))
+						_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "@progress %s\n", data)
 					}
-				} else {
-					_ = caelum.Info("progress", source, operation, caelum.Int("done_items", filesDone),
-						caelum.Int("total_items", filesTotal), caelum.Int64("done_bytes", doneBytes), caelum.Int64("total_bytes", totalBytes))
 				}
 			})
 			if err != nil {
@@ -623,25 +596,32 @@ func main() {
 				data.Rules = report.Rules
 			}
 
+			if action == cleaner.Unlink {
+				_ = logger.Info(fmt.Sprintf("unlink: moved back %d independent copies", report.DoneItems), source)
+			}
+
+			if action == cleaner.Link || action == cleaner.LinkFolder {
+				_ = logger.Info(fmt.Sprintf("link: moved %d, already linked %d, moved %d bytes", report.DoneItems-report.AlreadyLinked, report.AlreadyLinked, report.FreedBytes), source)
+			}
+
 			if report.StubbedInstead > 0 {
+				_ = logger.Info(fmt.Sprintf("%d manifest-tracked media file(s) kept as stubs instead of being deleted", report.StubbedInstead), source)
 				msg = fmt.Sprintf("%s (%d manifest-tracked media file(s) stubbed instead of deleted)", msg, report.StubbedInstead)
 			}
 
 			return result{status, msg, &data}
-		}
-
-		res := run(cmd, action, root, linkDir, selection, stage, msg)
+		}()
 		if err := emit(res); err != nil {
 			return err
 		}
 
-		if res.Status == statusOK {
+		switch res.Status {
+		case statusOK:
 			return nil
-		}
-
-		emittedExitCode = 1
-		if res.Status == statusPartial {
+		case statusPartial:
 			emittedExitCode = 2
+		default:
+			emittedExitCode = 1
 		}
 
 		return errors.New(res.Msg)
@@ -675,51 +655,48 @@ func main() {
 		{cleaner.Link, "Move selected files into a resource library and link them back", "link", "linking finished"},
 		{cleaner.Unlink, "Restore selected linked files as independent copies", "unlink", "unlinking finished"},
 	} {
+		var opts options
+
 		action := spec.action
 		sub := &cobra.Command{
 			Use:   string(action),
 			Short: spec.short,
 			Args:  cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error {
-				return runCommand(cmd, action, spec.stage, spec.msg)
+				return runCommand(cmd, action, spec.stage, spec.msg, opts)
 			},
 		}
 
 		if action == cleaner.Dry || action.Mutates() {
 			const selectionSchema = `JSON selection object: {"keep":["rule-id|path"],"drop":["rule-id|path"]}`
 
-			sub.Flags().StringArray("keep", nil, "rule id or target path to keep (repeatable)")
-			sub.Flags().StringArray("drop", nil, "rule id or target path to drop (repeatable)")
-			sub.Flags().String("selection", "", selectionSchema)
-			sub.Flags().String("selection-file", "", "UTF-8 file with "+selectionSchema)
+			sub.Flags().StringArrayVar(&opts.keep, "keep", nil, "rule id or target path to keep (repeatable)")
+			sub.Flags().StringArrayVar(&opts.drop, "drop", nil, "rule id or target path to drop (repeatable)")
+			sub.Flags().StringVar(&opts.raw, "selection", "", selectionSchema)
+			sub.Flags().StringVar(&opts.selectionFile, "selection-file", "", "UTF-8 file with "+selectionSchema)
 			sub.MarkFlagsMutuallyExclusive("selection", "selection-file")
-			sub.MarkFlagsMutuallyExclusive("keep", "selection")
-			sub.MarkFlagsMutuallyExclusive("keep", "selection-file")
-			sub.MarkFlagsMutuallyExclusive("drop", "selection")
-			sub.MarkFlagsMutuallyExclusive("drop", "selection-file")
+
+			for _, name := range []string{"keep", "drop"} {
+				sub.MarkFlagsMutuallyExclusive(name, "selection")
+				sub.MarkFlagsMutuallyExclusive(name, "selection-file")
+			}
 		}
 
 		if action == cleaner.Link || action == cleaner.LinkFolder {
-			sub.Flags().String("link-dir", "", "resource library directory")
+			sub.Flags().StringVar(&opts.linkDir, "link-dir", "", "resource library directory")
 		}
 
 		cmd.AddCommand(sub)
 	}
 
 	if err := cmd.Execute(); err != nil {
-		if emittedExitCode != 0 {
-			_ = diagnostic.Close()
-
-			os.Exit(emittedExitCode)
+		if emittedExitCode == 0 {
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), err)
+			emittedExitCode = 1
 		}
 
-		_ = diagnostic.Error(err.Error())
-		_ = diagnostic.Close()
-
-		os.Exit(1)
+		os.Exit(emittedExitCode)
 	}
-
-	_ = diagnostic.Close()
 }
 
 var buildVersion = "0.0.0"

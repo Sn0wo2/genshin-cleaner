@@ -11,31 +11,46 @@ namespace UI;
 public sealed partial class MainPage
 {
     private ContentDialogElement? _dialog;
+    private Action<ContentDialogElement?> _setDialog = null!;
 
-    private Task<ContentDialogResult> ShowAsync(string title, Element content, string primaryText, string closeText,
-        ContentDialogButton defaultButton = ContentDialogButton.None, bool primaryEnabled = true,
+    private TaskCompletionSource<ContentDialogResult>? _pendingDialog;
+
+    private async Task<ContentDialogResult> ShowAsync(string title, Element content, string primaryText, string closeText,
+        ContentDialogButton defaultButton = ContentDialogButton.None, int countdown = 0,
         Action<ContentDialog>? configure = null)
     {
+        while (!_lifetime.IsCancellationRequested && _pendingDialog is { } pending)
+            await pending.Task;
+        if (_lifetime.IsCancellationRequested) return ContentDialogResult.None;
+
         var completion = new TaskCompletionSource<ContentDialogResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         var dialog = ContentDialog(title, content, primaryText).Closed(result =>
         {
-            _dialog = null;
-            Refresh();
+            if (_pendingDialog != completion) return;
+            _pendingDialog = null;
+            _setDialog(null);
             completion.TrySetResult(result);
         });
         if (configure != null) dialog = dialog.Set(configure);
-        _dialog = dialog with
+        _pendingDialog = completion;
+        for (;; countdown--)
         {
-            IsOpen = true, CloseButtonText = closeText, DefaultButton = defaultButton,
-            IsPrimaryButtonEnabled = primaryEnabled
-        };
-        Refresh();
-        return completion.Task;
+            _setDialog(dialog with
+            {
+                IsOpen = true, CloseButtonText = closeText, DefaultButton = defaultButton,
+                IsPrimaryButtonEnabled = countdown == 0,
+                PrimaryButtonText = countdown == 0 ? primaryText : L.Format("disclaimer.countdown", countdown)
+            });
+            if (countdown == 0) break;
+            await Task.WhenAny(completion.Task, Task.Delay(1000));
+            if (completion.Task.IsCompleted) break;
+        }
+        return await completion.Task;
     }
 
-    private async Task ShowUpdate(string version, string notes, Uri url)
+    private async Task ShowUpdate(string version, string? notes, Uri url)
     {
-        var content = MarkdownView.Render(notes ?? "").MaxHeight(420);
+        var content = MarkdownView.Render(string.IsNullOrWhiteSpace(notes) ? L.Text("update.noNotes") : notes).MaxHeight(420);
         if (await ShowAsync($"{L.Text("update.available")} {version}", content,
                 L.Text("update.open"), L.Text("dialog.cancel")) == ContentDialogResult.Primary)
             await Windows.System.Launcher.LaunchUriAsync(url);
@@ -80,24 +95,9 @@ public sealed partial class MainPage
 
     private async Task ShowDisclaimer(bool countdown)
     {
-        var remaining = countdown ? 5 : 0;
-        var accept = L.Text("disclaimer.accept");
-        var result = ShowAsync(L.Text(countdown ? "disclaimer.title" : "about.title"),
+        var result = await ShowAsync(L.Text(countdown ? "disclaimer.title" : "about.title"),
             MarkdownView.Render(L.Text("disclaimer.body")).MaxHeight(480),
-            countdown ? L.Format("disclaimer.countdown", remaining) : accept, "",
-            ContentDialogButton.Primary, !countdown);
-        while (remaining > 0 && !result.IsCompleted)
-        {
-            await Task.Delay(1000);
-            if (result.IsCompleted || _dialog == null) break;
-            remaining--;
-            _dialog = _dialog with
-            {
-                IsPrimaryButtonEnabled = remaining == 0,
-                PrimaryButtonText = remaining == 0 ? accept : L.Format("disclaimer.countdown", remaining)
-            };
-            Refresh();
-        }
-        if (await result == ContentDialogResult.Primary && countdown) L.AcceptDisclaimer();
+            L.Text("disclaimer.accept"), "", ContentDialogButton.Primary, countdown ? 5 : 0);
+        if (result == ContentDialogResult.Primary && countdown) L.AcceptDisclaimer();
     }
 }

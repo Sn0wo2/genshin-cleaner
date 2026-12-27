@@ -13,7 +13,7 @@ public sealed partial class MainPage
             ComboBox(installs.Select(i => i.Root).ToArray(), installs.FindIndex(i => i.Root == _state.Selected), i =>
             {
                 if (!_state.Busy && i >= 0 && i < installs.Count) OnGameSelected(installs[i].Root);
-            }).Width(420).Set(c => c.PlaceholderText = L.Text("install.placeholder")),
+            }).AutomationName(L.Text("install.pick")).Width(420).Set(c => c.PlaceholderText = L.Text("install.placeholder")),
             Button(L.Text("install.rescan"), () => OnScanRequested(false)),
             Button(L.Text("install.browse"), () => OnScanRequested(true)));
     }

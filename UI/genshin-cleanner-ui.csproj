@@ -41,9 +41,8 @@
 
     <ItemGroup>
         <PackageReference Include="CliWrap" Version="3.12.0"/>
-        <PackageReference Include="Markdig" Version="1.6.0"/>
-        <PackageReference Include="Microsoft.UI.Reactor" Version="0.1.0-preview.18"/>
-        <PackageReference Include="Microsoft.UI.Reactor.Advanced" Version="0.1.0-preview.18"/>
+        <PackageReference Include="Microsoft.UI.Reactor" Version="0.1.0-preview.19"/>
+        <PackageReference Include="Microsoft.UI.Reactor.Advanced" Version="0.1.0-preview.19"/>
         <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.3231"/>
         <!-- modular WinAppSDK references keep onnxruntime/DirectML/ML/AI/Search/Widgets payloads out of the app dir;
              DWrite is restored explicitly because self-contained apps ship DWriteCore.dll next to the exe -->
@@ -59,6 +58,7 @@
     <PropertyGroup Condition="'$(PublishAot)' == 'true'">
         <OptimizationPreference>Size</OptimizationPreference>
         <InvariantGlobalization>true</InvariantGlobalization>
+        <PredefinedCulturesOnly>false</PredefinedCulturesOnly>
         <UseSystemResourceKeys>true</UseSystemResourceKeys>
         <EventSourceSupport>false</EventSourceSupport>
         <DebuggerSupport>false</DebuggerSupport>

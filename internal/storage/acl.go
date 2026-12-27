@@ -1,4 +1,4 @@
-package utils
+package storage
 
 import (
 	"unsafe"
@@ -6,45 +6,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-type ACL struct{}
-
-func (ACL) ClearReadOnly(path string) error {
-	ptr := windows.StringToUTF16Ptr(path)
-
-	attrs, err := windows.GetFileAttributes(ptr)
-	if err != nil {
-		return err
-	}
-
-	if attrs&windows.FILE_ATTRIBUTE_READONLY == 0 {
-		return nil
-	}
-
-	if fresh, ferr := windows.GetFileAttributes(ptr); ferr == nil {
-		attrs = fresh
-	}
-
-	return windows.SetFileAttributes(ptr, attrs&^windows.FILE_ATTRIBUTE_READONLY)
-}
-
-func (ACL) SetReadOnly(path string) error {
-	ptr := windows.StringToUTF16Ptr(path)
-
-	attrs, err := windows.GetFileAttributes(ptr)
-	if err != nil {
-		return err
-	}
-
-	if attrs&windows.FILE_ATTRIBUTE_READONLY != 0 {
-		return nil
-	}
-
-	return windows.SetFileAttributes(ptr, attrs|windows.FILE_ATTRIBUTE_READONLY)
-}
-
 var deleteAce = windows.NewLazySystemDLL("advapi32.dll").NewProc("DeleteAce")
 
-func (ACL) LegacyLock(path string, remove bool) (bool, error) {
+func LegacyLock(path string, remove bool) (bool, error) {
 	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		return false, err

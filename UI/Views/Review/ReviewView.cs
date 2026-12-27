@@ -19,27 +19,59 @@ public sealed partial class MainPage
                 TextBlock(L.Text(_previewError ?? (clean ? "review.empty" : mode.Action + ".empty"))).TextWrapping(),
                 refresh.Center()).Center();
 
-        var summary = _state.SelectionSummary();
-        var tools = new List<Element>();
-        if (summary.Standard > 0)
+        var groups = new List<Element>(_state.Rules.Count);
+        int total = 0, selectedCount = 0, standard = 0, selectedStandard = 0;
+        long totalBytes = 0, selectedBytes = 0;
+        foreach (var group in _state.Rules)
         {
-            bool? all = summary.SelectedStandard == 0 ? false : summary.SelectedStandard == summary.Standard ? true : null;
+            var files = group.Files;
+            var count = 0;
+            long size = 0;
+            checked
+            {
+                foreach (var file in files)
+                {
+                    size += file.Size;
+                    if (!file.Selected) continue;
+                    count++;
+                    selectedBytes += file.Size;
+                }
+                totalBytes += size;
+                total += files.Count;
+                selectedCount += count;
+                if (group.CanSelectAll)
+                {
+                    standard += files.Count;
+                    selectedStandard += count;
+                }
+            }
+            groups.Add(FileRules(group, count, size));
+        }
+        var view = ScrollViewer(VStack(8, groups.ToArray()))
+            .HorizontalScrollMode(Microsoft.UI.Xaml.Controls.ScrollMode.Disabled)
+            .Set(view => view.HorizontalScrollBarVisibility = Microsoft.UI.Xaml.Controls.ScrollBarVisibility.Disabled);
+
+        var tools = new List<Element>();
+        if (standard > 0)
+        {
+            bool? all = selectedStandard == 0 ? false : selectedStandard == standard ? true : null;
             tools.Add(CheckBox(all, selected =>
             {
                 foreach (var group in _state.Rules)
                     if (group.CanSelectAll) group.Selected = selected;
                 Refresh();
-            }, L.Text(summary.Standard != summary.Total ? "review.selectSafe" : "review.selectAll")));
+            }, L.Text(standard != total ? "review.selectSafe" : "review.selectAll")));
         }
         tools.Add(refresh);
         var header = Grid([GridSize.Star(), GridSize.Auto], [GridSize.Auto],
             VStack(4, TextBlock(title).FontSize(20).SemiBold(),
                 TextBlock(L.Text(clean ? "review.subtitle" : mode.Action + ".previewSubtitle")).TextWrapping().Opacity(.7)),
             HStack(8, tools.ToArray()).Grid(column: 1));
-        var action = Button(HStack(6, Icon(FontIcon(clean ? "\uE74D" : mode.Glyph, fontSize: 14)),
-            TextBlock(L.Text(clean ? "review.delete" : mode.Action + ".primary"))), OnActClick)
-            .AutomationName(L.Text(clean ? "review.delete" : mode.Action + ".primary"))
-            .AccentButton().IsEnabled(summary.Selected > 0);
+        var label = L.Text(clean ? "review.delete" : mode.Action + ".primary");
+        var action = Button(HStack(6, Icon(FontIcon(mode.Glyph, fontSize: 14)),
+            TextBlock(label)), OnActClick)
+            .AutomationName(label)
+            .AccentButton().IsEnabled(selectedCount > 0);
         if (clean)
             action = action.Set(button =>
             {
@@ -48,12 +80,12 @@ public sealed partial class MainPage
                         Microsoft.UI.Xaml.Application.Current.Resources["DangerButtonBackground" + suffix];
             });
         var footer = Grid([GridSize.Star(), GridSize.Auto], [GridSize.Auto],
-            TextBlock(L.Format(mode.SummaryKey, summary.Selected, summary.Total,
-                DisplayFormat.Bytes(summary.SelectedBytes), DisplayFormat.Bytes(summary.TotalBytes)))
+            TextBlock(L.Format(mode.SummaryKey, selectedCount, total,
+                DisplayFormat.Bytes(selectedBytes), DisplayFormat.Bytes(totalBytes)))
                 .VerticalAlignment(Microsoft.UI.Xaml.VerticalAlignment.Center),
             HStack(8, Button(L.Text("review.back"), () => OnGameSelected(null)), action).Grid(column: 1));
 
         return Grid([GridSize.Star()], [GridSize.Auto, GridSize.Star(), GridSize.Auto],
-            header, FileRules().Grid(row: 1).Margin(0, 12), footer.Grid(row: 2));
+            header, view.Grid(row: 1).Margin(0, 12), footer.Grid(row: 2));
     }
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,12 +24,8 @@ func BackupRoot(g game.Game) string {
 	return filepath.Join(g.Root, BackupDir)
 }
 
-func VersionBackup(g game.Game) string {
-	return filepath.Join(BackupRoot(g), g.Ver)
-}
-
 func ManifestBackup(g game.Game, p string) string {
-	return filepath.Join(VersionBackup(g), filepath.FromSlash(GameRelative(g, p)))
+	return filepath.Join(BackupRoot(g), g.Ver, GameRelative(g, p))
 }
 
 func LockPath(g game.Game) string {
@@ -37,15 +34,11 @@ func LockPath(g game.Game) string {
 
 func GameRelative(g game.Game, p string) string {
 	rel, err := filepath.Rel(g.Root, p)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if err != nil || !filepath.IsLocal(rel) {
 		return filepath.Base(p)
 	}
 
 	return filepath.ToSlash(rel)
-}
-
-func LibraryPath(g game.Game, library, p string) string {
-	return filepath.Join(library, filepath.FromSlash(GameRelative(g, p)))
 }
 
 type GameLock struct {
@@ -54,8 +47,9 @@ type GameLock struct {
 }
 
 type Lock struct {
-	g     game.Game
-	games map[string]*GameLock
+	g      game.Game
+	Schema int                  `json:"version"`
+	Games  map[string]*GameLock `json:"games"`
 }
 
 func LoadLock(g game.Game) (*Lock, error) {
@@ -68,19 +62,14 @@ func LoadLock(g game.Game) (*Lock, error) {
 	case err == nil:
 		data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 
-		var file struct {
-			Schema int                  `json:"version"`
-			Games  map[string]*GameLock `json:"games"`
-		}
-		if json.Unmarshal(data, &file) != nil || file.Games == nil {
+		if json.Unmarshal(data, st) != nil || st.Games == nil {
 			return nil, fmt.Errorf("%s: invalid lock file", path)
 		}
 
-		if file.Schema != 0 && file.Schema != 1 {
-			return nil, fmt.Errorf("%s: unsupported lock file version %d", path, file.Schema)
+		if st.Schema != 0 && st.Schema != 1 {
+			return nil, fmt.Errorf("%s: unsupported lock file version %d", path, st.Schema)
 		}
 
-		st.games = file.Games
 	case errors.Is(err, fs.ErrNotExist):
 		legacyPath := filepath.Join(BackupRoot(g), LegacyLinkFile)
 
@@ -100,7 +89,7 @@ func LoadLock(g game.Game) (*Lock, error) {
 				key = g.Ver
 			}
 
-			st.games = map[string]*GameLock{key: &legacy.GameLock}
+			st.Games = map[string]*GameLock{key: &legacy.GameLock}
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
@@ -108,13 +97,22 @@ func LoadLock(g game.Game) (*Lock, error) {
 		return nil, err
 	}
 
-	if st.games == nil {
-		st.games = map[string]*GameLock{}
+	st.Schema = 1
+	if st.Games == nil {
+		st.Games = map[string]*GameLock{}
 	}
 
-	for ver, sec := range st.games {
+	for ver, sec := range st.Games {
 		if sec == nil {
-			delete(st.games, ver)
+			delete(st.Games, ver)
+
+			continue
+		}
+
+		for _, rel := range sec.Links {
+			if !filepath.IsLocal(rel) || filepath.Clean(rel) == "." {
+				return nil, fmt.Errorf("%s: invalid link path %q", path, rel)
+			}
 		}
 	}
 
@@ -122,28 +120,22 @@ func LoadLock(g game.Game) (*Lock, error) {
 }
 
 func (s *Lock) Game() *GameLock {
-	sec, ok := s.games[s.g.Ver]
+	sec, ok := s.Games[s.g.Ver]
 	if !ok {
 		sec = &GameLock{}
-		s.games[s.g.Ver] = sec
+		s.Games[s.g.Ver] = sec
 	}
 
 	return sec
 }
 
-func (s *Lock) All() map[string]*GameLock {
-	return s.games
-}
-
 func (s *Lock) Save() error {
-	for ver, sec := range s.games {
-		if sec == nil || (sec.Library == "" && len(sec.Links) == 0) {
-			delete(s.games, ver)
-		}
-	}
+	maps.DeleteFunc(s.Games, func(_ string, sec *GameLock) bool {
+		return sec == nil || sec.Library == "" && len(sec.Links) == 0
+	})
 
 	path := LockPath(s.g)
-	if len(s.games) == 0 {
+	if len(s.Games) == 0 {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
@@ -151,10 +143,7 @@ func (s *Lock) Save() error {
 		return nil
 	}
 
-	data, err := json.MarshalIndent(struct {
-		Schema int                  `json:"version"`
-		Games  map[string]*GameLock `json:"games"`
-	}{Schema: 1, Games: s.games}, "", "  ")
+	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -168,22 +157,15 @@ func (s *Lock) Save() error {
 		return err
 	}
 
-	tmpName := tmp.Name()
-
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
+	_, writeErr := tmp.Write(data)
+	if err := errors.Join(writeErr, tmp.Close()); err != nil {
+		_ = os.Remove(tmp.Name())
 
 		return err
 	}
 
-	err = tmp.Close()
-	if err == nil {
-		err = os.Rename(tmpName, path)
-	}
-
-	if err != nil {
-		_ = os.Remove(tmpName)
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		_ = os.Remove(tmp.Name())
 
 		return err
 	}

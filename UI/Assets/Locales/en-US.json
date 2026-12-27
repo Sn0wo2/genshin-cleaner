@@ -2,6 +2,8 @@
   "locale": "en-US",
   "name": "English",
   "strings": {
+    "app.language": "Language",
+    "update.noNotes": "View the release notes on GitHub.",
     "issue.open": "Report a bug",
     "issue.preview": "Opening GitHub sends these details and raw logs in the URL, which may remain in browser history. Remove usernames, paths, keys and other sensitive data in the editor before posting publicly.",
     "issue.recent": "Recent logs (unredacted)",

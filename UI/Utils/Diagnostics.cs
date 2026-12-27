@@ -60,9 +60,10 @@ internal static class Diagnostics
                 stream.Position = Math.Max(0, end - 16384);
                 var bytes = new byte[end - stream.Position];
                 var count = stream.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false);
-                foreach (var line in System.Text.Encoding.UTF8.GetString(bytes, 0, count).Split('\n'))
+                foreach (var range in bytes.AsSpan(0, count).Split((byte)'\n'))
                 {
-                    if (string.IsNullOrWhiteSpace(line)) continue;
+                    var line = bytes.AsMemory()[range];
+                    if (line.IsEmpty) continue;
                     try
                     {
                         using var document = JsonDocument.Parse(line);
@@ -70,7 +71,7 @@ internal static class Diagnostics
                         if (root.ValueKind == JsonValueKind.Object &&
                             root.TryGetProperty("timestamp", out var time) && time.ValueKind == JsonValueKind.String &&
                             time.TryGetDateTimeOffset(out var timestamp))
-                            events.Add((timestamp, line.TrimEnd('\r')));
+                            events.Add((timestamp, System.Text.Encoding.UTF8.GetString(line.Span).TrimEnd('\r')));
                     }
                     catch (JsonException) { }
                 }

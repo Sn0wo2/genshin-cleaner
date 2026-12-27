@@ -6,7 +6,7 @@ namespace UI;
 
 public static class ProtocolData
 {
-    internal static Result? ParseResult(string json)
+    internal static Result? ParseResult(ReadOnlySpan<byte> json)
     {
         try
         {
@@ -23,40 +23,39 @@ public static class ProtocolData
 
     public static List<InstallInfo> InstallsFrom(JsonElement data)
     {
-        return From(data, "genshins", ProtocolJson.Default.ListInstallDto)?
-            .Where(g => g.Root is not null)
-            .Select(g => new InstallInfo(g.Root!))
-            .ToList() ?? [];
+        var installs = From(data, "genshins", ProtocolJson.Default.ListInstallInfo) ?? [];
+        installs.RemoveAll(i => i?.Root is null);
+        return installs;
     }
 
-    public static Failure[] FailedFrom(JsonElement data)
-    {
-        return From(data, "failed", ProtocolJson.Default.FailureArray) ?? [];
-    }
+    public static Failure[] FailedFrom(JsonElement data) =>
+        From(data, "failed", ProtocolJson.Default.FailureArray) ?? [];
 
     public static List<RuleGroup> RuleGroups(JsonElement data)
     {
-        var rules = From(data, "rules", ProtocolJson.Default.ListRuleDto);
-        if (rules is not null && data.TryGetProperty("stage", out var stage) && stage.GetString() == "link-scan")
-            rules = [new RuleDto("linkedMissing", null, rules.SelectMany(rule => rule.Targets ?? []).ToList())];
-        return rules?
-            .Select(r => new RuleGroup
-            {
-                Id = r.Id ?? "",
-                Params = r.Params ?? [],
-                Files = (r.Targets ?? [])
-                    .Where(t => t.Path is not null)
-                    .Select(t => new FileItem { Path = t.Path!, Size = t.SizeBytes ?? 0 })
-                    .ToList()
-            })
-            .Where(g => g.Files.Count > 0)
-            .ToList() ?? [];
+        if (From(data, "rules", ProtocolJson.Default.ListRuleDto) is not { Count: > 0 } rules) return [];
+        var linked = data.TryGetProperty("stage", out var stage) &&
+                     stage.ValueKind == JsonValueKind.String && stage.ValueEquals("link-scan"u8);
+        var groups = new List<RuleGroup>(linked ? 1 : rules.Count);
+        List<FileItem>? missing = linked ? [] : null;
+        foreach (var rule in rules)
+        {
+            if (rule.Targets is not { Count: > 0 } targets) continue;
+            var files = missing ?? new List<FileItem>(targets.Count);
+            foreach (var target in targets)
+                if (target.Path is { } path)
+                    files.Add(new FileItem { Path = path, Size = target.SizeBytes ?? 0 });
+
+            if (!linked && files.Count > 0)
+                groups.Add(new RuleGroup { Id = rule.Id ?? "", Params = rule.Params ?? [], Files = files });
+        }
+        if (missing is { Count: > 0 })
+            groups.Add(new RuleGroup { Id = "linkedMissing", Files = missing });
+        return groups;
     }
 
-    public static DeleteOutcome? DeleteFrom(JsonElement data)
-    {
-        return From(data, null, ProtocolJson.Default.DeleteOutcome);
-    }
+    public static DeleteOutcome? DeleteFrom(JsonElement data) =>
+        From(data, null, ProtocolJson.Default.DeleteOutcome);
 
     internal static T? From<T>(JsonElement data, string? property, JsonTypeInfo<T> type) where T : class
     {
@@ -75,11 +74,9 @@ public static class ProtocolData
         }
     }
 
-    internal sealed record InstallDto(string? Root);
+    internal readonly record struct TargetDto(string? Path, long? SizeBytes);
 
-    internal sealed record TargetDto(string? Path, long? SizeBytes);
-
-    internal sealed record RuleDto(string? Id, string[]? Params, List<TargetDto>? Targets);
+    internal readonly record struct RuleDto(string? Id, string[]? Params, List<TargetDto>? Targets);
 
     public sealed record Failure(string? Path, string Reason);
 
@@ -107,19 +104,17 @@ public static class ProtocolData
 [JsonSerializable(typeof(Progress))]
 [JsonSerializable(typeof(ReleaseUpdate))]
 [JsonSerializable(typeof(ResultDto))]
-[JsonSerializable(typeof(List<ProtocolData.InstallDto>))]
+[JsonSerializable(typeof(List<InstallInfo>))]
 [JsonSerializable(typeof(List<ProtocolData.RuleDto>))]
 [JsonSerializable(typeof(ProtocolData.Failure[]))]
 [JsonSerializable(typeof(ProtocolData.DeleteOutcome))]
-internal sealed partial class ProtocolJson : JsonSerializerContext
-{
-}
+internal sealed partial class ProtocolJson : JsonSerializerContext;
 
 internal sealed record ReleaseUpdate(string LatestVersion, ReleaseDetails? Update);
 
-internal sealed record ReleaseDetails(string Notes, Uri? Url);
+internal sealed record ReleaseDetails(string? Notes, Uri? Url);
 
-internal sealed record SelectionDto(string[]? Keep);
+internal sealed record SelectionDto(string[] Keep);
 
 internal sealed record ResultDto(
     [property: JsonRequired] int Status,

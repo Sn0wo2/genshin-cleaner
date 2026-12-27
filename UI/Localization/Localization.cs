@@ -9,21 +9,24 @@ public static partial class L
 {
     private const string FallbackLocale = "en-US";
     private static readonly Dictionary<string, Dictionary<string, string>> _packs = [];
-    private static readonly List<Language> _languages = [];
     private static Dictionary<string, string> _current = [];
     private static CultureInfo? _culture;
 
     static L()
     {
+        var languages = new List<Language>();
+        Languages = languages;
         var dir = Path.Combine(AppContext.BaseDirectory, "Assets", "Locales");
         if (Directory.Exists(dir))
             foreach (var file in Directory.EnumerateFiles(dir, "*.json"))
                 try
                 {
-                    using var doc = JsonDocument.Parse(File.ReadAllText(file));
+                    using var stream = File.OpenRead(file);
+                    using var doc = JsonDocument.Parse(stream);
                     var root = doc.RootElement;
                     if (root.ValueKind != JsonValueKind.Object ||
                         !root.TryGetProperty("locale", out var localeEl) ||
+                        localeEl.ValueKind != JsonValueKind.String ||
                         localeEl.GetString() is not { } locale ||
                         _packs.ContainsKey(locale))
                         continue;
@@ -36,28 +39,20 @@ public static partial class L
                                 strings[property.Name] = property.Value.GetString()!;
 
                     _packs.Add(locale, strings);
-                    _languages.Add(new Language(locale,
+                    languages.Add(new Language(locale,
                         root.TryGetProperty("name", out var nameEl) && nameEl.ValueKind == JsonValueKind.String
                             ? nameEl.GetString()!
                             : locale));
                 }
-                catch
-                {
-                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
 
         try
         {
-            using var doc = JsonDocument.Parse(File.ReadAllText(SettingsPath()));
-            var settings = doc.RootElement;
-            if (settings.ValueKind == JsonValueKind.Object)
+            using var stream = File.OpenRead(SettingsPath());
+            if (JsonSerializer.Deserialize(stream, SettingsJson.Default.SettingsDto) is { } settings)
             {
-                DisclaimerAccepted = settings.TryGetProperty("disclaimerAccepted", out var accepted) &&
-                                     accepted.ValueKind == JsonValueKind.True;
-
-                if (settings.TryGetProperty("language", out var language) &&
-                    language.ValueKind == JsonValueKind.String &&
-                    language.GetString() is { } saved &&
-                    _packs.TryGetValue(saved, out var savedPack))
+                DisclaimerAccepted = settings.DisclaimerAccepted;
+                if (settings.Language is { } saved && _packs.TryGetValue(saved, out var savedPack))
                 {
                     CurrentLocale = saved;
                     _current = savedPack;
@@ -65,26 +60,23 @@ public static partial class L
                 }
             }
         }
-        catch
-        {
-        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
 
-        // InvariantGlobalization builds have no per-culture data, so read the user's preferred
-        var system = GlobalizationPreferences.Languages.Count > 0 ? GlobalizationPreferences.Languages[0] : "";
+        var system = GlobalizationPreferences.Languages.FirstOrDefault() ?? "";
         var languagePrefix = system.Split('-', 2)[0] + "-";
         CurrentLocale = _packs.ContainsKey(system)
             ? system
-            : _languages.FirstOrDefault(l =>
+            : languages.FirstOrDefault(l =>
                   l.Locale.StartsWith(languagePrefix, StringComparison.OrdinalIgnoreCase))?.Locale ??
               (_packs.ContainsKey(FallbackLocale)
                   ? FallbackLocale
-                  : _languages.FirstOrDefault()?.Locale ?? FallbackLocale);
+                  : languages.FirstOrDefault()?.Locale ?? FallbackLocale);
         if (_packs.TryGetValue(CurrentLocale, out var pack)) _current = pack;
     }
 
     public static string CurrentLocale { get; private set; } = FallbackLocale;
     public static bool DisclaimerAccepted { get; private set; }
-    public static IReadOnlyList<Language> Languages { get; } = _languages;
+    public static IReadOnlyList<Language> Languages { get; }
 
     public static event EventHandler? LanguageChanged;
 
@@ -117,9 +109,7 @@ public static partial class L
             File.WriteAllText(path, JsonSerializer.Serialize(
                 new SettingsDto(CurrentLocale, DisclaimerAccepted), SettingsJson.Default.SettingsDto));
         }
-        catch
-        {
-        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
     }
 
     private static string SettingsPath()
@@ -133,21 +123,15 @@ public static partial class L
             if (File.Exists(legacy))
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                File.Copy(legacy, path);
-                Directory.Delete(Path.GetDirectoryName(legacy)!, recursive: true);
+                File.Move(legacy, path);
             }
         }
 
         return path;
     }
 
-    private static string? Lookup(string key)
-    {
-        if (_current.TryGetValue(key, out var value)) return value;
-        return _packs.TryGetValue(FallbackLocale, out var fallback) && fallback.TryGetValue(key, out var text)
-            ? text
-            : null;
-    }
+    private static string? Lookup(string key) =>
+        _current.GetValueOrDefault(key) ?? _packs.GetValueOrDefault(FallbackLocale)?.GetValueOrDefault(key);
 
     private static CultureInfo Culture
     {
@@ -183,7 +167,7 @@ public static partial class L
     public sealed partial record Language(string Locale, string Name);
 }
 
-internal sealed record SettingsDto(string Language, bool DisclaimerAccepted);
+internal sealed record SettingsDto(string? Language, bool DisclaimerAccepted);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(SettingsDto))]

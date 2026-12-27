@@ -9,21 +9,29 @@ public sealed partial class MainPage
 {
     private string? _busyKey;
     private Progress? _progress;
-    private int _operation;
+    private Progress<Progress>? _reporter;
 
-    private IProgress<Progress> NewUiProgress()
+    private void SetBusy(string? msgKey)
     {
-        var operation = ++_operation;
-        long lastRender = 0;
-        return new Progress<Progress>(p =>
+        _state.Busy = msgKey != null;
+        _busyKey = msgKey;
+        _progress = null;
+        _reporter = null;
+        if (_state.Busy)
         {
-            if (!_state.Busy || operation != _operation) return;
-            var now = Environment.TickCount64;
-            if (now - lastRender < 50 && p.FilesDone < p.FilesTotal) return;
-            lastRender = now;
-            _progress = p;
-            Refresh();
-        });
+            long lastRender = 0;
+            _reporter = new Progress<Progress>();
+            _reporter.ProgressChanged += (sender, progress) =>
+            {
+                if (sender != _reporter) return;
+                var now = Environment.TickCount64;
+                if (now - lastRender < 50 && progress.FilesDone < progress.FilesTotal) return;
+                lastRender = now;
+                _progress = progress;
+                Refresh();
+            };
+        }
+        Refresh();
     }
 
     private Element ProgressView()
